@@ -1,0 +1,1223 @@
+---
+title: "ventaja local"
+output: html_document
+date: "2026-04-22"
+---
+
+# OBJETIVO 2
+```{r setup, message=FALSE, warning=FALSE}
+library(tidyverse)
+library(ggplot2)
+library(scales)
+library(knitr)
+library(gridExtra)
+library(ggrepel)
+library(broom)
+
+# Paleta de colores por liga
+LIGA_COLORS <- c(
+  "La Liga"        = "#EE2523",
+  "Premier League" = "#3D195B",
+  "Bundesliga"     = "#D20515",
+  "Serie A"        = "#1B3F8C",
+  "Ligue 1"        = "#002654"
+)
+```
+
+Cargamos las librerías necesarias para el análisis y definimos una paleta de colores 
+fija por liga que se usará de forma consistente en todas las visualizaciones.
+
+----
+## 1. CARGA Y LIMPIEZA DE DATOS
+##  1.1 Footystats — indicador base de ventaja local
+
+```{r carga_footystats}
+fs_raw <- read_csv("bbdd_def/footystats_historico.csv")
+
+# Renombrar columna con BOM si existe
+names(fs_raw)[1] <- "Liga"
+
+# Seleccionar variables clave
+fs <- fs_raw %>%
+  select(
+    Liga, Temporada, Equipo,
+    home_ppg   = `Home PPG`,
+    away_ppg   = `Away PPG`,
+    home_gf    = `Home GF`,
+    away_gf    = `Away GF`,
+    home_ga    = `Home GA`,
+    away_ga    = `Away GA`,
+    xg_for_h   = `xG For / Match Home`,
+    xg_for_a   = `xG For / Match Away`,
+    xg_agt_h   = `xG Against / Match Home`,
+    xg_agt_a   = `xG Against / Match Away`,
+    pos_h      = `Possession AVG Home`,
+    pos_a      = `Possession AVG Away`,
+    shots_h    = `Shots Taken / Match Home`,
+    shots_a    = `Shots Taken / Match Away`
+  ) %>%
+  # Limpiar % en posesión
+  mutate(
+    pos_h = as.numeric(str_remove(pos_h, "%")),
+    pos_a = as.numeric(str_remove(pos_a, "%")),
+    # Indicador central: ventaja local en puntos
+    ventaja_ppg  = home_ppg - away_ppg,
+    ventaja_gf   = home_gf  - away_gf,
+    ventaja_xg   = xg_for_h - xg_for_a,
+    ventaja_pos  = pos_h    - pos_a,
+    ventaja_shots= shots_h  - shots_a,
+    # Normalizar nombre de liga
+    Liga_label = case_when(
+      Liga == "la-liga"        ~ "La Liga",
+      Liga == "premier-league" ~ "Premier League",
+      Liga == "bundesliga"     ~ "Bundesliga",
+      Liga == "serie-a"        ~ "Serie A",
+      Liga == "ligue-1"        ~ "Ligue 1"
+    ),
+    # Normalizar temporada a formato "YYYY/YY"
+    Temporada_label = Temporada
+  ) %>%
+  filter(!is.na(ventaja_ppg))
+
+cat(sprintf("Equipos-temporada en footystats: %d\n", nrow(fs)))
+cat(sprintf("Temporadas: %s a %s\n", min(fs$Temporada), max(fs$Temporada)))
+```
+Cargamos `footystats_historico.csv`, que contiene una fila por equipo y temporada con 
+las métricas ya agregadas separadas por contexto local y visitante. De las 732 columnas 
+disponibles seleccionamos únicamente las relevantes para este análisis: puntos por partido, 
+goles, xG, posesión y tiros, tanto en casa como fuera. A partir de ellas calculamos los 
+cinco indicadores de ventaja local (PPG, goles, xG, posesión y tiros) como simple 
+diferencia home − away. También normalizamos los nombres de liga (de formato slug tipo 
+"la-liga" a etiqueta legible "La Liga") y eliminamos los registros sin ventaja calculable.
+
+### 1.2 Fixtures — asistencia y competiciones europeas
+
+```{r carga_fixtures}
+fix_raw <- read_delim(
+  "bbdd_def/fixtures_global_15_24.csv",
+  delim = ";",
+  locale = locale(encoding = "UTF-8"),
+  show_col_types = FALSE
+)
+names(fix_raw)[1] <- "League"
+
+fix <- fix_raw %>%
+  mutate(
+    Team_clean = str_trim(str_remove(Team, "\\s*\\(.*\\)")),
+    Attendance_num = as.numeric(str_remove_all(Attendance, ",")),
+    es_europa = Comp %in% c("Champions Lg", "Europa Lg", "Conf Lg"),
+    # Corrección: str_replace con función no funciona en R, usar str_sub directamente
+    Temporada_label = paste0(str_sub(Season, 1, 4), "/", str_sub(Season, 8, 9))
+  ) %>%
+  filter(League %in% c("La Liga", "Premier League", "Bundesliga", "Serie A", "Ligue 1"))
+
+# ── Diccionario de equivalencias de nombres ────────────────────────────────
+team_map <- tribble(
+  ~fix_name,                  ~fs_name,
+  # LA LIGA
+  "Alavés",                   "Deportivo Alavés",
+  "Almería",                  "UD Almería",
+  "Athletic Club",            "Athletic Club Bilbao",
+  "Atlético Madrid",          "Club Atlético de Madrid",
+  "Barcelona",                "FC Barcelona",
+  "Celta Vigo",               "Real Club Celta de Vigo",
+  "Cádiz",                    "Cádiz CF",
+  "Deportivo La Coruña",      "Deportivo La Coruña",
+  "Eibar",                    "SD Eibar",
+  "Elche",                    "Elche CF",
+  "Espanyol",                 "Reial Club Deportiu Espanyol",
+  "Getafe",                   "Getafe Club de Fútbol",
+  "Girona",                   "Girona FC",
+  "Granada",                  "Granada CF",
+  "Huesca",                   "SD Huesca",
+  "Las Palmas",               "UD Las Palmas",
+  "Leganés",                  "CD Leganés",
+  "Levante",                  "Levante UD",
+  "Mallorca",                 "Real Club Deportivo Mallorca",
+  "Málaga",                   "Málaga CF",
+  "Osasuna",                  "CA Osasuna",
+  "Oviedo",                   "Real Oviedo",
+  "Rayo Vallecano",           "Rayo Vallecano",
+  "Real Betis",               "Real Betis Balompié",
+  "Real Madrid",              "Real Madrid CF",
+  "Real Sociedad",            "Real Sociedad de Fútbol",
+  "Sevilla",                  "Sevilla FC",
+  "Sporting Gijón",           "Real Sporting de Gijón",
+  "Valencia",                 "Valencia CF",
+  "Valladolid",               "Real Valladolid",
+  "Villarreal",               "Villarreal CF",
+  # PREMIER LEAGUE
+  "Arsenal",                  "Arsenal FC",
+  "Aston Villa",              "Aston Villa FC",
+  "Bournemouth",              "AFC Bournemouth",
+  "Brentford",                "Brentford FC",
+  "Brighton & Hove Albion",   "Brighton & Hove Albion FC",
+  "Burnley",                  "Burnley FC",
+  "Cardiff City",             "Cardiff City FC",
+  "Chelsea",                  "Chelsea FC",
+  "Crystal Palace",           "Crystal Palace FC",
+  "Everton",                  "Everton FC",
+  "Fulham",                   "Fulham FC",
+  "Huddersfield Town",        "Huddersfield Town FC",
+  "Hull City",                "Hull City AFC",
+  "Ipswich Town",             "Ipswich Town FC",
+  "Leeds United",             "Leeds United FC",
+  "Leicester City",           "Leicester City FC",
+  "Liverpool",                "Liverpool FC",
+  "Luton Town",               "Luton Town FC",
+  "Manchester City",          "Manchester City FC",
+  "Manchester United",        "Manchester United FC",
+  "Middlesbrough",            "Middlesbrough FC",
+  "Newcastle United",         "Newcastle United FC",
+  "Norwich City",             "Norwich City FC",
+  "Nottingham Forest",        "Nottingham Forest FC",
+  "Sheffield United",         "Sheffield United FC",
+  "Southampton",              "Southampton FC",
+  "Stoke City",               "Stoke City FC",
+  "Sunderland",               "Sunderland AFC",
+  "Swansea City",             "Swansea City AFC",
+  "Tottenham Hotspur",        "Tottenham Hotspur FC",
+  "Watford",                  "Watford FC",
+  "West Bromwich Albion",     "West Bromwich Albion FC",
+  "West Ham United",          "West Ham United FC",
+  "Wolverhampton Wanderers",  "Wolverhampton Wanderers FC",
+  # BUNDESLIGA
+  "Arminia Bielefeld",        "DSC Arminia Bielefeld",
+  "Augsburg",                 "FC Augsburg",
+  "Bayern Munich",            "FC Bayern München",
+  "Bochum",                   "VfL Bochum 1848",
+  "Darmstadt 98",             "SV Darmstadt 1898",
+  "Dortmund",                 "BVB 09 Borussia Dortmund",
+  "Düsseldorf",               "Düsseldorfer TuS Fortuna 1895",
+  "Eintracht Frankfurt",      "Eintracht Frankfurt",
+  "Freiburg",                 "SC Freiburg",
+  "Greuther Fürth",           "SpVgg Greuther Fürth",
+  "Hamburger SV",             "Hamburger SV",
+  "Hannover 96",              "Hannoverscher Sportverein 1896",
+  "Heidenheim",               "1. FC Heidenheim 1846",
+  "Hertha BSC",               "Hertha BSC",
+  "Hoffenheim",               "TSG 1899 Hoffenheim",
+  "Holstein Kiel",            "Kieler SV Holstein 1900",
+  "Ingolstadt",               "FC Ingolstadt 04",
+  "Köln",                     "1. FC Köln",
+  "Leverkusen",               "Bayer 04 Leverkusen",
+  "Mainz 05",                 "1. FSV Mainz 05",
+  "Mönchengladbach",          "Borussia VfL Mönchengladbach",
+  "Paderborn 07",             "SC Paderborn 07",
+  "RB Leipzig",               "Rasen Ballsport Leipzig",
+  "Schalke 04",               "FC Schalke 04",
+  "St Pauli",                 "FC St. Pauli",
+  "Stuttgart",                "VfB Stuttgart 1893",
+  "Union Berlin",             "1. FC Union Berlin",
+  "Werder Bremen",            "SV Werder Bremen",
+  "Wolfsburg",                "VfL Wolfsburg",
+  # SERIE A
+  "Atalanta",                 "Atalanta Bergamasca Calcio",
+  "Benevento",                "Benevento Calcio",
+  "Bologna",                  "Bologna FC 1909",
+  "Brescia",                  "Brescia Calcio",
+  "Cagliari",                 "Cagliari Calcio",
+  "Chievo",                   "AC Chievo Verona",
+  "Como",                     "Calcio Como",
+  "Cremonese",                "US Cremonese",
+  "Crotone",                  "FC Crotone",
+  "Empoli",                   "Empoli FC",
+  "Fiorentina",               "ACF Fiorentina",
+  "Frosinone",                "Frosinone Calcio",
+  "Genoa",                    "Genoa CFC",
+  "Hellas Verona",            "Hellas Verona FC",
+  "Internazionale",           "FC Internazionale Milano",
+  "Juventus",                 "Juventus FC",
+  "Lazio",                    "SS Lazio",
+  "Lecce",                    "US Lecce",
+  "Milan",                    "AC Milan",
+  "Monza",                    "SS Monza 1912",
+  "Napoli",                   "SSC Napoli",
+  "Palermo",                  "US Città di Palermo",
+  "Parma",                    "Parma Calcio 1913",
+  "Pescara",                  "Delfino Pescara 1936",
+  "Pisa",                     "AC Pisa 1909",
+  "Roma",                     "AS Roma",
+  "SPAL",                     "SPAL",
+  "Salernitana",              "US Salernitana 1919",
+  "Sampdoria",                "UC Sampdoria",
+  "Sassuolo",                 "US Sassuolo Calcio",
+  "Spezia",                   "ASD Spezia Calcio 2008",
+  "Torino",                   "Torino FC",
+  "Udinese",                  "Udinese Calcio",
+  "Venezia",                  "Venezia FC",
+  # LIGUE 1
+  "Ajaccio",                  "AC Ajaccio",
+  "Amiens",                   "Amiens SC",
+  "Angers",                   "Angers SCO",
+  "Auxerre",                  "Auxerre",
+  "Bastia",                   "SC Bastia",
+  "Bordeaux",                 "FC Girondins de Bordeaux",
+  "Brest",                    "Stade Brestois 29",
+  "Caen",                     "Stade Malherbe Caen",
+  "Clermont Foot",            "Clermont Foot 63",
+  "Dijon",                    "Dijon FCO",
+  "Guingamp",                 "En Avant Guingamp",
+  "Le Havre",                 "Le Havre AC",
+  "Lens",                     "Racing Club de Lens",
+  "Lille",                    "Lille OSC Métropole",
+  "Lorient",                  "FC Lorient",
+  "Lyon",                     "Olympique Lyonnais",
+  "Marseille",                "Olympique de Marseille",
+  "Metz",                     "FC Metz",
+  "Monaco",                   "AS Monaco FC",
+  "Montpellier",              "Montpellier HSC",
+  "Nancy",                    "AS Nancy-Lorraine",
+  "Nantes",                   "FC Nantes",
+  "Nice",                     "OGC Nice Côte d'Azur",
+  "Nîmes",                    "Nîmes Olympique",
+  "Paris FC",                 "Paris FC",
+  "Paris Saint-Germain",      "Paris Saint-Germain FC",
+  "Reims",                    "Stade de Reims",
+  "Rennes",                   "Stade Rennais FC",
+  "Saint-Étienne",            "AS Saint-Étienne",
+  "Strasbourg",               "RC Strasbourg Alsace",
+  "Toulouse",                 "Toulouse FC",
+  "Troyes",                   "Troyes"
+)
+
+# Aplicar mapeo a fixtures
+fix <- fix %>%
+  left_join(team_map, by = c("Team_clean" = "fix_name"))
+
+cat(sprintf("Partidos en fixtures (5 ligas): %d\n", nrow(fix)))
+cat(sprintf("Equipos sin mapear: %d\n", sum(is.na(fix$fs_name))))
+```
+Cargamos `fixtures_global_15_24.csv`, que contiene los partidos individuales de cada equipo 
+desde 2015 hasta 2026. De este archivo nos interesan dos cosas concretas: la asistencia 
+por partido (para construir el proxy del factor público) y la competición en la que se 
+jugó cada partido (para identificar qué equipos disputaron Champions League, Europa League 
+o Conference League en cada temporada). Limpiamos el nombre del equipo eliminando el 
+sufijo de liga que traen entre paréntesis, convertimos la asistencia a numérico, marcamos 
+los partidos europeos y transformamos el formato de temporada para que coincida con el de 
+footystats. Finalmente aplicamos un diccionario de equivalencias de nombres para poder 
+cruzar ambas fuentes correctamente.
+
+### 1.3 Asistencia media por equipo-temporada
+
+```{r asistencia_media}
+# Solo partidos en casa de liga
+asistencia <- fix %>%
+  filter(
+    Venue == "Home",
+    Comp %in% c("La Liga","Premier League","Bundesliga","Serie A","Ligue 1"),
+    !is.na(Attendance_num),
+    !is.na(fs_name)
+  ) %>%
+  group_by(fs_name, League, Temporada_label) %>%
+  summarise(
+    asistencia_media = mean(Attendance_num, na.rm = TRUE),
+    n_partidos_casa  = n(),
+    .groups = "drop"
+  )
+
+cat(sprintf("Registros equipo-temporada con asistencia: %d\n", nrow(asistencia)))
+```
+A partir de los partidos en casa de liga (`Venue == "Home"`), calculamos la asistencia 
+media por equipo y temporada. Este valor actuará como proxy del factor público a lo largo 
+del análisis: cuanto mayor sea, más respaldo de afición tiene el equipo en su estadio. 
+Solo consideramos partidos de liga para no mezclar aforos de competiciones europeas, que 
+suelen ser atípicos (llenos o con aforo restringido).
+
+###1.4 Equipos con presencia europea por temporada
+
+```{r equipos_europa}
+equipos_europa <- fix %>%
+  filter(
+    es_europa,
+    !is.na(fs_name)
+  ) %>%
+  group_by(fs_name, Temporada_label) %>%
+  summarise(
+    competicion_europea = first(Comp),
+    partidos_europa     = n(),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    nivel_europa = case_when(
+      competicion_europea == "Champions Lg" ~ "Champions League",
+      competicion_europea == "Europa Lg"    ~ "Europa League",
+      competicion_europea == "Conf Lg"      ~ "Conference League",
+      TRUE                                  ~ "Otra"
+    )
+  )
+
+cat(sprintf("Registros equipo-temporada en Europa: %d\n", nrow(equipos_europa)))
+```
+
+Identificamos qué equipos disputaron competición europea en cada temporada y en qué nivel. 
+Para cada combinación equipo-temporada nos quedamos con la competición de mayor nivel 
+(Champions League > Europa League > Conference League), ya que un equipo puede aparecer 
+en varias competiciones europeas en la misma temporada. Este dato se usará después para 
+segmentar los equipos en la Hipótesis 3.
+
+### 1.5 Dataset integrado
+
+```{r dataset_final}
+df <- fs %>%
+  left_join(asistencia,     by = c("Equipo" = "fs_name", "Temporada_label")) %>%
+  left_join(equipos_europa, by = c("Equipo" = "fs_name", "Temporada_label")) %>%
+  mutate(
+    juega_europa   = !is.na(nivel_europa),
+    nivel_europa   = replace_na(nivel_europa, "Sin Europa"),
+    # Clasificar asistencia en cuartiles
+    cuartil_asist  = ntile(asistencia_media, 4),
+    grupo_asist    = case_when(
+      cuartil_asist == 4 ~ "Alto (Q4)",
+      cuartil_asist == 3 ~ "Medio-Alto (Q3)",
+      cuartil_asist == 2 ~ "Medio-Bajo (Q2)",
+      cuartil_asist == 1 ~ "Bajo (Q1)",
+      TRUE               ~ "Sin dato"
+    )
+  )
+
+cat(sprintf("Dataset final: %d equipos-temporada\n", nrow(df)))
+cat(sprintf("  Con asistencia:      %d\n", sum(!is.na(df$asistencia_media))))
+cat(sprintf("  Con Europa:          %d\n", sum(df$juega_europa)))
+cat(sprintf("  Con ambos datos:     %d\n", sum(!is.na(df$asistencia_media) & df$juega_europa)))
+```
+Construimos el dataset integrado uniendo las tres fuentes anteriores: los indicadores de 
+ventaja local de footystats, la asistencia media de fixtures y la presencia europea. El 
+join se hace sobre equipo y temporada. Los equipos sin dato de Europa quedan etiquetados 
+como "Sin Europa". Adicionalmente clasificamos la asistencia en cuartiles para poder 
+hacer segmentaciones de "público alto/bajo" en la Hipótesis 3.
+
+---
+## 2. PASO 1 — Indicador base: ventaja local por equipo y temporada
+
+```{r indicador_base, fig.width=11, fig.height=5}
+# Distribución general de la ventaja local
+ggplot(df, aes(x = ventaja_ppg, fill = Liga_label)) +
+  geom_histogram(binwidth = 0.2, alpha = 0.8, color = "white") +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "black", linewidth = 0.8) +
+  facet_wrap(~Liga_label, ncol = 5) +
+  scale_fill_manual(values = LIGA_COLORS) +
+  labs(
+    title    = "Distribución de la ventaja local por liga",
+    subtitle = "Ventaja local = Home PPG − Away PPG  |  Todas las temporadas",
+    x        = "Ventaja local (PPG)",
+    y        = "Nº equipos-temporada",
+    fill     = NULL
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    legend.position = "none",
+    plot.title      = element_text(face = "bold"),
+    strip.text      = element_text(face = "bold")
+  )
+```
+
+```{r tabla_resumen_base}
+df %>%
+  group_by(Liga_label) %>%
+  summarise(
+    `N equipos-temp.`   = n(),
+    `Ventaja PPG media` = round(mean(ventaja_ppg, na.rm=TRUE), 3),
+    `Ventaja xG media`  = round(mean(ventaja_xg,  na.rm=TRUE), 3),
+    `Ventaja Goles`     = round(mean(ventaja_gf/19, na.rm=TRUE), 3),
+    `% con ventaja > 0` = paste0(round(mean(ventaja_ppg > 0)*100, 1), "%")
+  ) %>%
+  arrange(desc(`Ventaja PPG media`)) %>%
+  kable(caption = "Ventaja local media por liga (todas las temporadas)")
+```
+
+---
+
+
+Antes de contrastar las hipótesis, exploramos la distribución general de la ventaja local 
+para tener una línea base. Visualizamos el histograma por liga para ver si la distribución 
+es simétrica o sesgada, y calculamos la ventaja media en PPG, xG y goles por liga en toda 
+la serie histórica. Esto nos permite identificar qué ligas tienen estructuralmente más 
+ventaja local antes de analizar su evolución o sus causas.
+
+
+El eje X es la ventaja local (Home PPG − Away PPG) y el eje Y el número de equipos-temporada. Cada barra representa cuántos equipos-temporada tienen ese nivel de ventaja local. La línea discontinua vertical marca el cero, es decir, donde un equipo rinde exactamente igual en casa que fuera.
+Lo que se lee barra a barra:
+Bundesliga — La distribución arranca desde valores negativos (-1) y tiene su pico principal entre 0 y 0.2, con barras bastante repartidas hacia la derecha hasta 1.5. Es la liga con más dispersión, lo que indica mayor heterogeneidad entre equipos: algunos tienen ventaja local muy alta y otros casi ninguna.
+La Liga — Pico muy marcado y estrecho entre 0.2 y 0.6, con muy pocas observaciones por debajo de cero. Es la distribución más concentrada y desplazada a la derecha de las cinco, lo que explica que sea la liga con mayor ventaja media. Casi todos los equipos, independientemente de su nivel, sacan partido de jugar en casa.
+Ligue 1 — Distribución bastante plana y uniforme, con barras de altura similar desde 0 hasta 1. Esto refleja poca consistencia en la ventaja local: no hay un patrón claro, algunos equipos la tienen alta y otros baja, sin una tendencia dominante.
+Premier League — Forma más acampanada y simétrica, centrada alrededor de 0.4-0.6. Es la distribución más "normal" de las cinco, lo que sugiere que la ventaja local en Inglaterra es homogénea entre equipos: todos tienen más o menos la misma, ni muy alta ni muy baja.
+Serie A — Similar a la Premier en forma pero con el pico ligeramente más bajo (0.2-0.4) y con una cola izquierda más pronunciada. Hay más equipos-temporada con ventaja local cercana a cero o negativa que en otras ligas, lo que es consistente con que sea la liga con menor ventaja media (0.309 PPG).
+---
+
+
+
+---
+
+## 3. HIPÓTESIS 1 — El efecto pandemia
+
+```{r h1_serie_temporal, fig.width=12, fig.height=6}
+# Agregado por liga y temporada
+evolucion <- df %>%
+  group_by(Liga_label, Temporada_label) %>%
+  summarise(
+    ventaja_media = mean(ventaja_ppg, na.rm = TRUE),
+    ventaja_xg    = mean(ventaja_xg,  na.rm = TRUE),
+    n             = n(),
+    .groups       = "drop"
+  )
+
+# Media global por temporada
+global <- df %>%
+  group_by(Temporada_label) %>%
+  summarise(
+    ventaja_media = mean(ventaja_ppg, na.rm = TRUE),
+    .groups       = "drop"
+  )
+
+ggplot(evolucion, aes(x = Temporada_label, y = ventaja_media, group = Liga_label)) +
+  # Banda pandemia
+  annotate("rect", xmin = "2020/21", xmax = "2021/22",
+           ymin = -Inf, ymax = Inf,
+           fill = "orange", alpha = 0.15) +
+  annotate("text", x = "2020/21", y = 0.85,
+           label = "COVID\n(sin público)", size = 3.2,
+           color = "darkorange", fontface = "italic") +
+  geom_line(aes(color = Liga_label), linewidth = 1, alpha = 0.7) +
+  geom_point(aes(color = Liga_label), size = 2.5) +
+  # Media global
+  geom_line(data = global, aes(x = Temporada_label, y = ventaja_media, group = 1),
+            linetype = "dashed", color = "black", linewidth = 1.2) +
+  scale_color_manual(values = LIGA_COLORS) +
+  scale_x_discrete(guide = guide_axis(angle = 45)) +
+  labs(
+    title    = "H1 — Evolución de la ventaja local por liga y temporada",
+    subtitle = "Línea discontinua = media global de las 5 ligas  |  Zona naranja = temporada COVID",
+    x        = NULL,
+    y        = "Ventaja local media (Home PPG − Away PPG)",
+    color    = "Liga"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title    = element_text(face = "bold"),
+    legend.position = "bottom"
+  )
+```
+
+Primero calcula la ventaja local media (Home PPG − Away PPG) agrupada por liga y temporada, y por otro lado la media global de todas las ligas juntas por temporada. Luego representa ambas cosas en un gráfico de líneas: una línea por liga con sus colores identificativos, y una línea discontinua negra que es la media global. La banda naranja se añade manualmente para marcar visualmente la temporada 2020/21 como el año sin público por la pandemia.
+
+En cuanto a los resultados:
+Lo más llamativo del gráfico es precisamente lo que queríamos contrastar: en la temporada 2020/21 (zona naranja) la media global cae de forma clara hasta aproximadamente 0.22 PPG, que es el valor más bajo de toda la serie. Todas las ligas convergen hacia abajo en ese punto, algo que no ocurre en ninguna otra temporada.
+Antes de la pandemia (2015/16 a 2019/20) las líneas oscilan entre 0.4 y 0.7, con bastante variabilidad entre ligas pero manteniéndose todas claramente por encima de cero. El año previo (2019/20) ya muestra una bajada, probablemente porque esa temporada también terminó parcialmente sin público tras el parón de marzo.
+Tras la pandemia (2021/22 en adelante) la recuperación es visible pero no homogénea: la media global sube de vuelta hacia 0.35-0.45, pero hay ligas que se recuperan más rápido (La Liga, que llega a 0.59 en 2022/23) y otras que quedan más deprimidas o con más oscilaciones (Premier League, Bundesliga en temporadas recientes).
+Un dato llamativo es 2025/26, donde la Bundesliga sube a 0.65 mientras la Premier cae a 0.15, lo que genera la mayor divergencia entre ligas de toda la serie. Esto puede deberse a que esa temporada todavía está en curso y tiene pocos partidos registrados, lo que infla o deprime los promedios.
+En conjunto, el gráfico apoya visualmente la H1: la caída en 2020/21 es clara y generalizada, y la recuperación posterior es real aunque con ruido entre ligas.
+
+```{r h1_test_estadistico}
+# Test: ¿Es la ventaja de 2020/21 significativamente menor?
+df_pre    <- df %>% filter(Temporada_label %in% c("2018/19","2019/20"))
+df_covid  <- df %>% filter(Temporada_label == "2020/21")
+df_post   <- df %>% filter(Temporada_label %in% c("2021/22","2022/23","2023/24"))
+
+test_covid <- t.test(df_pre$ventaja_ppg, df_covid$ventaja_ppg, alternative = "greater")
+test_recup <- t.test(df_post$ventaja_ppg, df_covid$ventaja_ppg, alternative = "greater")
+
+tibble(
+  Comparación         = c("Pre-COVID vs COVID", "Post-COVID vs COVID"),
+  `Media Pre/Post`    = c(round(mean(df_pre$ventaja_ppg,  na.rm=TRUE), 3),
+                          round(mean(df_post$ventaja_ppg, na.rm=TRUE), 3)),
+  `Media COVID`       = round(mean(df_covid$ventaja_ppg, na.rm=TRUE), 3),
+  `p-valor`           = c(round(test_covid$p.value, 4), round(test_recup$p.value, 4)),
+  Significativo       = c(test_covid$p.value < 0.05, test_recup$p.value < 0.05)
+) %>% kable(caption = "H1 — Test t: ¿Cayó la ventaja local en la temporada COVID?")
+```
+
+Divide el dataset en tres grupos temporales: pre-COVID (2018/19 y 2019/20), COVID (2020/21) y post-COVID (2021/22 a 2023/24). Luego aplica un test t de una cola en cada comparación, preguntando específicamente si la ventaja local antes y después fue significativamente mayor que durante el COVID. El test t compara las medias de dos grupos y el p-valor indica la probabilidad de que esa diferencia sea fruto del azar.
+
+En cuanto a los resultados:
+Los números son muy contundentes:
+
+La ventaja local media pre-COVID era 0.395 PPG, durante el COVID cayó a 0.199 PPG, prácticamente la mitad.
+La ventaja post-COVID es 0.385 PPG, casi idéntica a la pre-COVID, lo que confirma la recuperación.
+En ambas comparaciones el p-valor es 0.0002 (2e-04), muy por debajo del umbral estándar de 0.05, y en ambos casos Significativo = TRUE.
+
+Esto significa que la caída durante el COVID no fue casualidad ni ruido estadístico: fue una caída real, generalizada y estadísticamente demostrable. Y la recuperación posterior también es significativa respecto al año pandémico.
+En conjunto, este test confirma la H1: el factor público es un componente estructural de la ventaja local. Cuando desapareció el público en 2020/21, la ventaja local cayó a la mitad, y cuando volvió, la ventaja se recuperó a niveles prácticamente idénticos a los anteriores.
+
+
+```{r h1_xg, fig.width=11, fig.height=5}
+# Comparar PPG vs xG para ver si el rendimiento también cayó o solo el resultado
+evolucion %>%
+  left_join(
+    df %>% group_by(Liga_label, Temporada_label) %>%
+      summarise(ventaja_xg_m = mean(ventaja_xg, na.rm=TRUE), .groups="drop"),
+    by = c("Liga_label","Temporada_label")
+  ) %>%
+  pivot_longer(c(ventaja_media, ventaja_xg_m), names_to = "Métrica", values_to = "Valor") %>%
+  mutate(Métrica = if_else(Métrica == "ventaja_media", "Ventaja PPG", "Ventaja xG")) %>%
+  ggplot(aes(x = Temporada_label, y = Valor, color = Liga_label, linetype = Métrica, group = interaction(Liga_label, Métrica))) +
+  annotate("rect", xmin = "2020/21", xmax = "2021/22", ymin = -Inf, ymax = Inf,
+           fill = "orange", alpha = 0.12) +
+  geom_line(linewidth = 0.9) +
+  geom_point(size = 2) +
+  scale_color_manual(values = LIGA_COLORS) +
+  scale_x_discrete(guide = guide_axis(angle = 45)) +
+  facet_wrap(~Liga_label, ncol = 5) +
+  labs(
+    title    = "H1 — Ventaja local: resultado (PPG) vs rendimiento real (xG)",
+    subtitle = "¿Cayó solo el resultado o también el rendimiento en la temporada COVID?",
+    x = NULL, y = "Ventaja local", color = "Liga", linetype = "Métrica"
+  ) +
+  theme_minimal(base_size = 10) +
+  theme(
+    legend.position = "bottom",
+    strip.text      = element_text(face = "bold"),
+    plot.title      = element_text(face = "bold")
+  )
+```
+Añade una capa de profundidad al análisis anterior. En lugar de mirar solo el resultado (PPG), cruza dos métricas por liga y temporada: la ventaja en puntos (línea continua) y la ventaja en xG (línea discontinua). El xG mide las ocasiones de gol generadas independientemente del resultado final, así que comparar ambas permite responder una pregunta clave: ¿los equipos locales jugaron peor en el COVID, o simplemente no convirtieron igual sin el empuje del público.
+
+En cuanto a los resultados:
+Lo más importante es que en la zona naranja (2020/21) las dos líneas caen juntas en prácticamente todas las ligas. Esto es relevante porque significa que la caída no fue solo un problema de conversión o de resultados ajustados, sino que los equipos locales también generaron menos peligro real. El público no solo afecta al ánimo, afecta al juego.
+Liga por liga hay matices interesantes:
+
+Bundesliga y La Liga son las que muestran la caída más pronunciada en PPG durante el COVID, y en ambos casos el xG también baja, aunque algo menos, lo que sugiere que parte de la caída en resultados fue también mala suerte o menor efectividad.
+Ligue 1 tiene el comportamiento más errático de las cinco, con oscilaciones grandes en todas las temporadas, lo que es consistente con lo que ya vimos en el histograma de la sección 2.
+Premier League llama la atención porque en 2020/21 la caída en PPG es la más extrema de su serie (cerca de 0), pero el xG baja menos. Esto sugiere que en Inglaterra el público tiene un peso especialmente alto en la conversión de ocasiones en puntos, más allá del juego en sí.
+Serie A es la liga donde PPG y xG van más pegados a lo largo de toda la serie, lo que indica mayor consistencia entre rendimiento y resultado.
+
+En conjunto este gráfico refuerza y matiza la H1: la pandemia afectó tanto al rendimiento real como a los resultados, pero no en la misma proporción en todas las ligas, lo que abre la puerta a hablar del peso diferencial del público según la cultura futbolística de cada país.
+---
+
+## 4. HIPÓTESIS 2 — Diferencias entre ligas
+
+```{r h2_boxplot, fig.width=11, fig.height=6}
+df %>%
+  mutate(Liga_label = fct_reorder(Liga_label, ventaja_ppg, median, .desc = TRUE)) %>%
+  ggplot(aes(x = Liga_label, y = ventaja_ppg, fill = Liga_label)) +
+  geom_boxplot(alpha = 0.75, outlier.shape = 21, outlier.size = 2) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey40") +
+  stat_summary(fun = mean, geom = "point", shape = 23, size = 3,
+               fill = "white", color = "black") +
+  scale_fill_manual(values = LIGA_COLORS) +
+  labs(
+    title    = "H2 — Distribución de la ventaja local por liga",
+    subtitle = "Diamante blanco = media  |  Ordenado por mediana",
+    x        = NULL,
+    y        = "Ventaja local (Home PPG − Away PPG)",
+    fill     = NULL
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "none", plot.title = element_text(face = "bold"))
+```
+
+Representa la distribución completa de la ventaja local para cada liga mediante boxplots ordenados de mayor a menor mediana. Cada caja resume toda la serie histórica de equipos-temporada de esa liga. La línea negra central es la mediana, el diamante blanco es la media, los bigotes muestran el rango general y los puntos sueltos son valores atípicos por debajo de cero.
+
+En cuanto a los resultados:
+El orden de izquierda a derecha ya es una conclusión en sí mismo: La Liga > Ligue 1 > Premier League > Bundesliga > Serie A en términos de mediana de ventaja local.
+Liga por liga:
+
+La Liga tiene la caja más alta y compacta, con mediana y media claramente por encima de 0.5. Es la liga donde la ventaja local es más consistente y elevada, con muy pocos valores negativos.
+Ligue 1 sorprende en segunda posición, por encima de Premier y Bundesliga. Su caja es amplia hacia abajo, lo que indica más variabilidad, pero la mediana es alta.
+Premier League tiene la caja más estrecha de las cinco, lo que confirma lo que ya veíamos en el histograma: es la liga más homogénea, todos los equipos tienen una ventaja local similar, ni muy alta ni muy baja. El outlier inferior corresponde casi con certeza a la temporada COVID.
+Bundesliga tiene media y mediana similares a Premier pero con más dispersión, especialmente hacia abajo, con dos outliers negativos visibles.
+Serie A es la liga con la caja más baja y desplazada hacia la derecha (valores más bajos), con el outlier más extremo de todas (-1), y es la única donde la mediana está claramente por debajo de 0.5. Confirma ser la liga con menor ventaja local estructural.
+
+En conjunto este boxplot apoya parcialmente la H2: hay diferencias claras entre ligas, pero el orden no es exactamente el que predecía la hipótesis (que Bundesliga y Premier serían las más altas por asistencia). La Liga domina pese a no tener la mayor asistencia media, lo que sugiere que hay otros factores además del público que explican la ventaja local.
+
+
+```{r h2_asistencia_correlacion, fig.width=9, fig.height=6}
+# Asistencia media por liga y temporada
+asist_liga <- fix %>%
+  filter(
+    Venue == "Home",
+    Comp %in% c("La Liga","Premier League","Bundesliga","Serie A","Ligue 1"),
+    !is.na(Attendance_num)
+  ) %>%
+  group_by(League, Temporada_label) %>%
+  summarise(
+    asist_media_liga = mean(Attendance_num, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  rename(Liga_label = League)
+
+ventaja_liga <- df %>%
+  group_by(Liga_label, Temporada_label) %>%
+  summarise(ventaja_media = mean(ventaja_ppg, na.rm = TRUE), .groups = "drop")
+
+h2_data <- ventaja_liga %>%
+  inner_join(asist_liga, by = c("Liga_label","Temporada_label")) %>%
+  filter(Temporada_label != "2020/21")  # excluir COVID para no contaminar
+
+cor_val <- cor(h2_data$asist_media_liga, h2_data$ventaja_media, use = "complete.obs")
+
+ggplot(h2_data, aes(x = asist_media_liga, y = ventaja_media, color = Liga_label)) +
+  geom_point(size = 3, alpha = 0.8) +
+  geom_smooth(method = "lm", se = TRUE, color = "grey40", linetype = "dashed") +
+  geom_text_repel(aes(label = paste0(str_sub(Liga_label,1,3), " ", Temporada_label)),
+                  size = 2.8, max.overlaps = 15) +
+  scale_color_manual(values = LIGA_COLORS) +
+  scale_x_continuous(labels = comma) +
+  annotate("text", x = Inf, y = Inf,
+           label = sprintf("r = %.3f", cor_val),
+           hjust = 1.2, vjust = 1.5, size = 5, fontface = "bold") +
+  labs(
+    title    = "H2 — ¿Más asistencia = más ventaja local?",
+    subtitle = "Cada punto = liga × temporada (excl. COVID)  |  r = correlación de Pearson",
+    x        = "Asistencia media por partido (local)",
+    y        = "Ventaja local media (PPG)",
+    color    = "Liga"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(plot.title = element_text(face = "bold"), legend.position = "bottom")
+```
+Calcula la asistencia media por liga y temporada a partir de los partidos en casa de fixtures, lo cruza con la ventaja local media de footystats, excluye el año COVID para no contaminar la correlación, y representa cada combinación liga×temporada como un punto en un scatter. Añade una línea de tendencia global y calcula la correlación de Pearson (r) para cuantificar si más público se traduce en más ventaja local.
+
+En cuanto a los resultados:
+El dato más importante está en la esquina superior derecha: r = -0.098. Una correlación negativa y prácticamente cero. Esto significa que no existe relación entre asistencia media y ventaja local cuando miramos a nivel de liga×temporada.
+Mirando el gráfico se entiende visualmente por qué:
+
+La Bundesliga (puntos rojos) se agrupa en la zona derecha del eje X, con asistencias entre 35.000 y 45.000, pero su ventaja local está muy dispersa, desde 0.1 hasta 0.65. Es la liga con más público pero no la que más ventaja local tiene.
+La Liga (puntos rojo-naranja) se sitúa en asistencias medias de 25.000-30.000, bastante por debajo de Bundesliga y Premier, pero sus puntos están concentrados en la parte alta del eje Y, con ventajas locales consistentemente altas.
+La Premier League (morado) tiene asistencias altas (35.000-42.000) pero sus ventajas locales son de las más bajas y con tendencia decreciente en temporadas recientes.
+Ligue 1 y Serie A tienen las asistencias más bajas (15.000-30.000) pero sus valores de ventaja local son muy dispersos, tanto altos como bajos.
+
+La conclusión es clara y va contra la hipótesis inicial: la asistencia a nivel de liga no predice la ventaja local. La Liga tiene poca asistencia relativa y mucha ventaja local; la Bundesliga tiene mucha asistencia y ventaja local mediocre. Esto refuerza la idea de que la ventaja local depende más de factores culturales, tácticos y de intensidad del juego que del simple volumen de público en las gradas.
+
+
+```{r h2_heatmap, fig.width=11, fig.height=5}
+# Heatmap ventaja local por liga × temporada
+ventaja_liga %>%
+  ggplot(aes(x = Temporada_label, y = Liga_label, fill = ventaja_media)) +
+  geom_tile(color = "white", linewidth = 0.4) +
+  geom_text(aes(label = round(ventaja_media, 2)), size = 3.2, fontface = "bold") +
+  scale_fill_gradient2(low = "#C8102E", mid = "white", high = "#034694",
+                       midpoint = 0, name = "Ventaja\nlocal (PPG)") +
+  scale_x_discrete(guide = guide_axis(angle = 45)) +
+  labs(
+    title    = "H2 — Heatmap de ventaja local por liga y temporada",
+    subtitle = "Azul = mayor ventaja local  |  Rojo = menor (o negativa)",
+    x        = NULL, y        = NULL
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(plot.title = element_text(face = "bold"),
+        axis.text.y = element_text(face = "bold"))
+```
+Representa la ventaja local media de cada liga en cada temporada en forma de mapa de calor. Cada celda es una combinación liga×temporada y su color va de blanco/rojo (ventaja baja o nula) a azul oscuro (ventaja alta). Los números dentro de cada celda muestran el valor exacto. Es el gráfico más completo para ver de un vistazo la evolución temporal y las diferencias entre ligas al mismo tiempo
+
+En cuanto a los resultados:
+Lo primero que salta a la vista es la columna de 2020/21: es la más clara de todo el heatmap en todas las ligas sin excepción, con valores de 0.02 (Premier), 0.08 (Ligue 1 y Bundesliga), 0.11 (Serie A) y 0.36 (La Liga, que es la única que aguanta algo). Esto confirma visualmente y de forma muy limpia lo que ya demostraba el test estadístico de H1.
+Por ligas:
+
+La Liga es la fila más consistentemente azul de las cinco. No tiene ninguna celda blanca ni roja, sus valores oscilan entre 0.36 (COVID) y 0.61, y en todas las temporadas recientes se mantiene por encima de 0.43. Es la liga más estable y con mayor ventaja local sostenida.
+Bundesliga tiene dos temporadas muy llamativas: 2019/20 con apenas 0.08 (antes incluso del COVID, probablemente por el parón de marzo que ya afectó esa temporada) y 2024/25 con 0.05, su mínimo histórico, lo que contrasta con valores altos en otras temporadas como 0.62 en 2016/17.
+Ligue 1 es la liga con más variabilidad: va de 0.08 en el COVID a 0.67 en 2016/17 y 0.64 en 2025/26, con oscilaciones muy grandes entre temporadas consecutivas. Esto explica por qué en el boxplot tenía la caja más ancha.
+Premier League muestra una tendencia bajista clara en los últimos años: de 0.56 en 2022/23 baja a 0.28, 0.26 y 0.33 en las tres temporadas siguientes, lo que sugiere que la ventaja local en Inglaterra se está erosionando progresivamente.
+Serie A tiene los valores más bajos y más irregulares, con varios años por debajo de 0.22 y una tendencia general a la baja desde 2016/17.
+
+En conjunto el heatmap confirma parcialmente la H2: sí hay diferencias entre ligas, y son persistentes en el tiempo, pero el patrón no responde a la asistencia sino a factores propios de cada competición. La Liga domina con consistencia, la Premier se erosiona, y la Bundesliga es la más volátil pese a tener el mayor público.
+---
+
+
+
+## 5. HIPÓTESIS 3 — Público, Europa y ventaja local
+
+```{r h3_europa_vs_no, fig.width=10, fig.height=5}
+df %>%
+  filter(!is.na(asistencia_media)) %>%
+  mutate(nivel_europa = fct_relevel(nivel_europa,
+                                    "Champions League","Europa League",
+                                    "Conference League","Sin Europa")) %>%
+  ggplot(aes(x = nivel_europa, y = ventaja_ppg, fill = nivel_europa)) +
+  geom_boxplot(alpha = 0.75, outlier.shape = 21) +
+  stat_summary(fun = mean, geom = "point", shape = 23, size = 3,
+               fill = "white", color = "black") +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey40") +
+  scale_fill_manual(values = c(
+    "Champions League"  = "#C8A400",
+    "Europa League"     = "#C0C0C0",
+    "Conference League" = "#CD7F32",
+    "Sin Europa"        = "#AAAAAA"
+  )) +
+  labs(
+    title    = "H3 — Ventaja local según nivel de competición europea",
+    subtitle = "Diamante blanco = media del grupo  |  Solo equipos con dato de asistencia",
+    x        = NULL, y = "Ventaja local (Home PPG − Away PPG)",
+    fill     = NULL
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "none", plot.title = element_text(face = "bold"))
+```
+"Se toma la primera competición europea registrada por equipo-temporada,
+que corresponde a la competición de mayor prestigio en la que participó
+inicialmente (Champions > Europa Lg > Conf Lg)"
+
+
+Divide todos los equipos-temporada en cuatro grupos según su nivel de participación europea (Champions League, Europa League, Conference League o Sin Europa) y compara su ventaja local mediante boxplots. Solo incluye equipos con dato de asistencia disponible para que la comparativa sea consistente con el resto de la H3.
+
+En cuanto a los resultados:
+Las cuatro cajas están a alturas similares, pero hay matices importantes mirando la mediana (línea negra) y la media (diamante blanco):
+
+Conference League (naranja) tiene la mediana más alta de las cuatro, lo que significa que el equipo típico de Conference tiene más ventaja local que el típico de Champions o Europa League. Los equipos de Conference viajan a campos poco habituales, en países y ciudades menos rodadas en Europa, lo que amplifica el factor campo. El equipo visitante está más desorientado que cuando juega en un estadio de Champions que visita habitualmente.
+Champions League (dorado) tiene la caja más alta en su parte superior, pero su mediana está por debajo de Conference. Tiene más dispersión hacia arriba porque incluye algunos equipos con ventaja local muy alta, pero el equipo típico tiene menos ventaja local que en Conference. Esto tiene sentido: los visitantes en Champions son también élite, están acostumbrados a grandes ambientes y el factor campo les afecta menos.
+Europa League (gris claro) y Sin Europa (gris oscuro) son prácticamente idénticos en mediana y media, lo que sugiere que jugar Europa League no modifica la ventaja local respecto a no jugar Europa en absoluto.
+Champions tiene el outlier más negativo (-1), correspondiente probablemente a algún equipo grande en una temporada de crisis severa.
+
+La conclusión clave de este gráfico es que la ventaja local no escala con el prestigio de la competición europea, sino con la asimetría entre equipos y su familiaridad con el contexto europeo. La Conference, al reunir equipos y contextos más heterogéneos, genera el mayor factor campo de las tres competiciones.
+
+
+```{r h3_asistencia_x_europa, fig.width=11, fig.height=7}
+# Scatter: asistencia vs ventaja local, coloreado por presencia europea
+df %>%
+  filter(!is.na(asistencia_media), Temporada_label != "2020/21") %>%
+  mutate(grupo = case_when(
+    nivel_europa == "Champions League" & asistencia_media > median(asistencia_media, na.rm=TRUE) ~ "Champions + Público Alto",
+    nivel_europa == "Champions League"                                                            ~ "Champions + Público Bajo",
+    nivel_europa %in% c("Europa League","Conference League")                                      ~ "Europa/Conference",
+    asistencia_media > median(asistencia_media, na.rm=TRUE)                                      ~ "Sin Europa + Público Alto",
+    TRUE                                                                                          ~ "Sin Europa + Público Bajo"
+  )) %>%
+  ggplot(aes(x = asistencia_media, y = ventaja_ppg, color = grupo)) +
+  geom_point(alpha = 0.6, size = 2.5) +
+  geom_smooth(aes(group = grupo), method = "lm", se = FALSE, linewidth = 1) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey50") +
+  scale_x_continuous(labels = comma) +
+  scale_color_manual(values = c(
+    "Champions + Público Alto"  = "#00008B",
+    "Champions + Público Bajo"  = "#F0D060",
+    "Europa/Conference"         = "#C0C0C0",
+    "Sin Europa + Público Alto" = "#FF0000",
+    "Sin Europa + Público Bajo" = "#AAC4E0"
+  )) +
+  labs(
+    title    = "H3 — Asistencia vs ventaja local según presencia europea",
+    subtitle = "Excluye temporada COVID  |  Líneas de tendencia por grupo",
+    x        = "Asistencia media por partido en casa",
+    y        = "Ventaja local (Home PPG − Away PPG)",
+    color    = "Grupo"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(plot.title = element_text(face = "bold"), legend.position = "bottom")
+```
+Cruza las dos variables clave de la H3: asistencia media por partido en casa y ventaja local, pero ahora segmentando cada equipo-temporada en 5 grupos según la combinación de presencia europea y nivel de público (por encima o por debajo de la mediana de asistencia). Añade una línea de tendencia por grupo para ver si más asistencia se traduce en más ventaja local dentro de cada grupo.
+
+En cuanto a los resultados:
+Lo primero que llama la atención es la gran nube de puntos azules claros (Sin Europa + Público Bajo) en la zona izquierda, con mucha dispersión vertical. Son muchos equipos pero con poca asistencia y ventaja local muy variable, desde -0.5 hasta más de 1.5.
+Mirando las líneas de tendencia, que son lo más interpretable:
+
+Champions + Público Bajo (amarillo claro) tiene la pendiente positiva más pronunciada de todas: a medida que sube la asistencia dentro de este grupo, la ventaja local sube de forma clara. Es el grupo donde el público tiene más impacto relativo, probablemente porque estos equipos aún no han llenado su estadio y cada espectador adicional marca diferencia.
+Europa/Conference (gris) muestra también una pendiente positiva moderada, lo que es coherente con lo visto en el boxplot anterior sobre la Conference.
+Sin Europa + Público Alto (rojo) tiene la línea más plana de todas, prácticamente horizontal alrededor de 0.4, lo que sugiere que para estos equipos tener mucho público no les da más ventaja local conforme aumenta la asistencia.
+Champions + Público Alto (azul oscuro) tiene también una línea casi plana y estable, lo que indica que estos equipos ya han alcanzado un techo en el que más público no añade más ventaja local.
+Sin Europa + Público Bajo (azul claro) muestra una ligera pendiente negativa, lo que puede deberse a que en asistencias muy bajas conviven equipos con perfiles tácticos muy distintos.
+
+La conclusión es que la combinación Champions + público alto no genera una ventaja local superior de forma clara respecto a otros grupos. Las líneas convergen hacia valores similares en asistencias altas, y es curiosamente el grupo de Champions con público bajo donde más impacto tiene cada espectador adicional.
+
+
+
+```{r h3_test_estadistico}
+# ¿Tienen significativamente más ventaja local los equipos con Champions+público alto?
+g_champ_alto <- df %>%
+  filter(nivel_europa == "Champions League",
+         !is.na(asistencia_media),
+         asistencia_media > median(asistencia_media, na.rm=TRUE),
+         Temporada_label != "2020/21") %>%
+  pull(ventaja_ppg)
+
+g_sin_europa <- df %>%
+  filter(nivel_europa == "Sin Europa",
+         !is.na(asistencia_media),
+         Temporada_label != "2020/21") %>%
+  pull(ventaja_ppg)
+
+g_europa_bajo <- df %>%
+  filter(nivel_europa == "Champions League",
+         !is.na(asistencia_media),
+         asistencia_media <= median(asistencia_media, na.rm=TRUE),
+         Temporada_label != "2020/21") %>%
+  pull(ventaja_ppg)
+
+t1 <- t.test(g_champ_alto, g_sin_europa,  alternative = "greater")
+t2 <- t.test(g_champ_alto, g_europa_bajo, alternative = "greater")
+
+tibble(
+  Comparación                 = c("Champions+Alto vs Sin Europa",
+                                   "Champions+Alto vs Champions+Bajo público"),
+  `Media grupo A`             = c(round(mean(g_champ_alto), 3), round(mean(g_champ_alto), 3)),
+  `Media grupo B`             = c(round(mean(g_sin_europa), 3), round(mean(g_europa_bajo), 3)),
+  `Diferencia`                = c(round(mean(g_champ_alto)-mean(g_sin_europa), 3),
+                                   round(mean(g_champ_alto)-mean(g_europa_bajo), 3)),
+  `p-valor`                   = c(round(t1$p.value, 4), round(t2$p.value, 4)),
+  `Significativo (α=0.05)`    = c(t1$p.value < 0.05, t2$p.value < 0.05)
+) %>% kable(caption = "H3 — Test t: ¿La combinación Champions + público alto amplifica la ventaja local?")
+```
+
+Cuantifica estadísticamente lo que se intuía en los gráficos anteriores. Construye tres grupos: equipos de Champions con público alto, equipos sin Europa, y equipos de Champions con público bajo. Luego aplica dos tests t de una cola preguntando si el grupo Champions+Alto tiene significativamente más ventaja local que los otros dos.
+
+En cuanto a los resultados:
+Los resultados son contundentes en una dirección que va contra la hipótesis:
+
+Champions+Alto vs Sin Europa: la diferencia es apenas 0.027 PPG (0.42 vs 0.393) y el p-valor es 0.2418, muy por encima del umbral de 0.05. No significativo.
+Champions+Alto vs Champions+Bajo público: aquí el resultado es aún más llamativo, porque el grupo de Champions con menos público tiene de media 0.499 PPG, es decir, más ventaja local que el de Champions con público alto (0.42). La diferencia es de -0.079 a favor del grupo de público bajo, y el p-valor de 0.761 confirma que no hay significación estadística en ningún sentido.
+
+La conclusión es clara: la H3 se rechaza. La combinación de jugar Champions y tener mucho público no amplifica la ventaja local respecto a equipos sin Europa ni respecto a equipos de Champions con menos público. De hecho el dato más sorprendente es que los equipos de Champions con estadios menos llenos tienen más ventaja local que los de estadios llenos, lo que sugiere que los grandes clubes con aforos masivos juegan en un contexto donde el rival también está acostumbrado a esos ambientes, neutralizando el factor público.
+```{r h3_segmentacion_final, fig.width=10, fig.height=5}
+# Resumen visual por los 5 grupos
+df %>%
+  filter(!is.na(asistencia_media), Temporada_label != "2020/21") %>%
+  mutate(grupo = case_when(
+    nivel_europa == "Champions League" & asistencia_media > median(asistencia_media, na.rm=TRUE) ~ "Champions\n+ Público Alto",
+    nivel_europa == "Champions League"                                                            ~ "Champions\n+ Público Bajo",
+    nivel_europa %in% c("Europa League","Conference League")                                      ~ "Europa /\nConference",
+    asistencia_media > median(asistencia_media, na.rm=TRUE)                                      ~ "Sin Europa\n+ Público Alto",
+    TRUE                                                                                          ~ "Sin Europa\n+ Público Bajo"
+  )) %>%
+  group_by(grupo) %>%
+  summarise(
+    media   = mean(ventaja_ppg, na.rm=TRUE),
+    se      = sd(ventaja_ppg, na.rm=TRUE) / sqrt(n()),
+    n       = n()
+  ) %>%
+  mutate(grupo = fct_reorder(grupo, media, .desc = TRUE)) %>%
+  ggplot(aes(x = grupo, y = media, fill = grupo)) +
+  geom_col(alpha = 0.85, width = 0.6) +
+  geom_errorbar(aes(ymin = media - 1.96*se, ymax = media + 1.96*se),
+                width = 0.2, color = "grey30") +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  geom_text(aes(label = sprintf("%.3f\n(n=%d)", media, n)),
+            vjust = -0.5, size = 3.5, fontface = "bold") +
+  scale_fill_manual(values = c(
+    "Champions\n+ Público Alto"  = "#C8A400",
+    "Champions\n+ Público Bajo"  = "#F0D060",
+    "Europa /\nConference"       = "#C0C0C0",
+    "Sin Europa\n+ Público Alto" = "#034694",
+    "Sin Europa\n+ Público Bajo" = "#AAC4E0"
+  )) +
+  labs(
+    title    = "H3 — Ventaja local media por grupo (Champions × Público)",
+    subtitle = "Barras de error = IC 95%  |  Excluye temporada COVID",
+    x        = NULL, y = "Ventaja local media (PPG)",
+    fill     = NULL
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "none", plot.title = element_text(face = "bold"))
+```
+
+Resume visualmente los cinco grupos del análisis H3 en un gráfico de barras ordenado de mayor a menor ventaja local media. Cada barra muestra la media del grupo con su valor exacto y el número de equipos-temporada que lo componen (n). Las barras de error representan el intervalo de confianza al 95%, es decir, el rango donde se sitúa la media real con un 95% de probabilidad
+
+En cuanto a los resultados:
+El orden de las barras confirma y amplía lo que ya decía el test estadístico:
+
+Champions + Público Bajo (0.499, n=21) es el grupo con mayor ventaja local, pero con diferencia es el más pequeño (solo 21 observaciones) y tiene la barra de error más grande de todas, lo que significa que esa media es la menos fiable estadísticamente. Con tan pocos casos, cualquier temporada atípica distorsiona el resultado.
+Europa/Conference (0.427, n=128) ocupa el segundo lugar, coherente con lo que ya veíamos en el boxplot de la Conference, y con un intervalo de confianza razonablemente estrecho dado su tamaño muestral.
+Champions + Público Alto (0.420, n=152) es prácticamente idéntico al grupo anterior, lo que confirma que tener estadio lleno en Champions no da más ventaja local que jugar Europa o Conference.
+Sin Europa + Público Bajo (0.404, n=363) es el grupo más numeroso del análisis y su intervalo de confianza es el más estrecho, lo que lo hace el más robusto estadísticamente. Su media es similar a Champions+Alto, lo que es el dato más revelador del gráfico: un equipo sin Europa y con poco público tiene prácticamente la misma ventaja local que uno de Champions con estadio lleno.
+Sin Europa + Público Alto (0.370, n=175) es el grupo con menor ventaja local, otro resultado contraintuitivo que refuerza la conclusión general: tener mucho público no amplifica la ventaja local, y la combinación Europa+público tampoco.
+
+En conjunto este gráfico cierra la H3 de forma muy clara: la hipótesis se rechaza. La ventaja local no se amplifica por la combinación de Champions y público alto. Si acaso, los datos apuntan en dirección contraria: los equipos con menos público en Champions tienen más ventaja local, probablemente porque sus rivales europeos están menos acostumbrados a ese tipo de ambiente más íntimo e intenso que los grandes estadios de élite donde todo el mundo ya sabe lo que se va a encontrar.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Coger estadística medias en competiciones europeas y ver si el estilo de juego es el mismo en europa, que en el global, o en casa que fuera.
+Calcular fila con las mismas variables, pero solo en casa y luego fuera de casa(del clustering de estilosd e juego). Luego ver a que cluster va cada una de esas filas.Analizar que equipos mantienen el estilo de juego y ver cuales cambian. Puede ser que al sacar la media, pero juegan muy diferente en casa que fuera.
+
+```{r}
+
+
+
+# ── Carga footystats ─────────────────────────────────────────────────────────
+fs_raw <- read_delim(
+  "C:/Users/raulc/OneDrive/Documentos/GitHub/PROYECTOII/bbdd_def/footystats_historico.csv",
+  delim = ",", show_col_types = FALSE
+)
+
+zscore <- function(x) (x - mean(x, na.rm = TRUE)) / sd(x, na.rm = TRUE)
+
+# ── Dataset con diferencias home/away y clasificación ────────────────────────
+df_estilo_venue <- fs_raw %>%
+  select(Liga, Temporada, Equipo,
+    pos_home   = `Possession AVG Home`,
+    pos_away   = `Possession AVG Away`,
+    xg_home    = `xG For / Match Home`,
+    xg_away    = `xG For / Match Away`,
+    goles_home = `Scored / Match Home`,
+    goles_away = `Scored / Match Away`,
+    xgc_home   = `xG Against / Match Home`,
+    xgc_away   = `xG Against / Match Away`,
+    cs_home    = `Clean Sheets % Home`,
+    cs_away    = `Clean Sheets % Away`,
+    conc_home  = `Conceded / Match Home`,
+    conc_away  = `Conceded / Match Away`
+  ) %>%
+  mutate(
+    pos_home  = as.numeric(str_remove(pos_home, "%")),
+    pos_away  = as.numeric(str_remove(pos_away, "%")),
+    across(-c(Liga, Temporada, Equipo, pos_home, pos_away), as.numeric),
+    diff_pos   = pos_home   - pos_away,
+    diff_xg    = xg_home    - xg_away,
+    diff_goles = goles_home - goles_away,
+    diff_xgc   = xgc_home   - xgc_away,
+    tipo = case_when(
+      diff_xg > 0.5  & diff_xgc < -0.3  ~ "Domina en casa",
+      diff_xg > 0.5  & diff_xgc >= -0.3 ~ "Ataca más en casa",
+      diff_xg <= 0.5 & diff_xg > 0      ~ "Ligera ventaja local",
+      diff_xg <= 0                       ~ "Sin ventaja o peor en casa"
+    )
+  )
+
+# ── Centroides del k-means del objetivo 1 ────────────────────────────────────
+centroides <- matrix(
+  c(-0.1178462, -0.02149849,  0.51430333,
+     0.9296192,  1.68347935,  0.06746453,
+     0.4499647,  0.30505152, -0.47616716,
+    -0.5368197, -0.79572562, -0.13108413),
+  nrow = 4, byrow = TRUE,
+  dimnames = list(
+    c("C1_Intensidad", "C2_Elite", "C3_Posesion", "C4_BloqueB"),
+    c("D1", "D2", "D3")
+  )
+)
+
+asignar_cluster <- function(d1, d2, d3, centroides) {
+  if (is.na(d1) | is.na(d2) | is.na(d3)) return(NA)
+  distancias <- apply(centroides, 1, function(c) {
+    sqrt((d1 - c[1])^2 + (d2 - c[2])^2 + (d3 - c[3])^2)
+  })
+  names(which.min(distancias))
+}
+
+# ── Asignación de clusters home/away ─────────────────────────────────────────
+df_clusters_venue <- df_estilo_venue %>%
+  group_by(Liga, Temporada) %>%
+  mutate(
+    d1_home = rowMeans(cbind(zscore(pos_home),  zscore(goles_home)), na.rm = TRUE),
+    d2_home = rowMeans(cbind(zscore(xg_home),   zscore(goles_home)), na.rm = TRUE),
+    d3_home = rowMeans(cbind(-zscore(xgc_home), zscore(cs_home), -zscore(conc_home)), na.rm = TRUE),
+    d1_away = rowMeans(cbind(zscore(pos_away),  zscore(goles_away)), na.rm = TRUE),
+    d2_away = rowMeans(cbind(zscore(xg_away),   zscore(goles_away)), na.rm = TRUE),
+    d3_away = rowMeans(cbind(-zscore(xgc_away), zscore(cs_away), -zscore(conc_away)), na.rm = TRUE)
+  ) %>%
+  ungroup() %>%
+  rowwise() %>%
+  mutate(
+    cluster_home = asignar_cluster(d1_home, d2_home, d3_home, centroides),
+    cluster_away = asignar_cluster(d1_away, d2_away, d3_away, centroides)
+  ) %>%
+  ungroup() %>%
+  mutate(cambia_cluster = cluster_home != cluster_away)
+
+# ── Resultados ────────────────────────────────────────────────────────────────
+df_clusters_venue %>%
+  filter(!is.na(cluster_home)) %>%
+  count(cambia_cluster)
+
+df_clusters_venue %>%
+  filter(!is.na(cluster_home)) %>%
+  select(Liga, Temporada, Equipo, cluster_home, cluster_away, cambia_cluster) %>%
+  View()
+sum(df_clusters_venue$cambia_cluster, na.rm = TRUE)
+
+
+
+library(kableExtra)
+
+clusters_global <- read_csv("C:/Users/raulc/OneDrive/Documentos/GitHub/PROYECTOII/bbdd_def/clusters_global.csv")
+
+
+equipo_map <- tribble(
+  ~nombre_largo,                      ~nombre_corto,
+  "FC Barcelona",                     "barcelona",
+  "Real Madrid CF",                   "real-madrid",
+  "Club Atlético de Madrid",          "atletico-madrid",
+  "Villarreal CF",                    "villarreal",
+  "Real Betis Balompié",              "real-betis",
+  "Real Club Celta de Vigo",          "celta-de-vigo",
+  "Reial Club Deportiu Espanyol",     "espanyol",
+  "Real Sociedad de Fútbol",          "real-sociedad",
+  "Athletic Club Bilbao",             "athletic-bilbao",
+  "CA Osasuna",                       "osasuna",
+  "Rayo Vallecano",                   "rayo-vallecano",
+  "Getafe Club de Fútbol",            "getafe",
+  "Girona FC",                        "girona-fc",
+  "Sevilla FC",                       "sevilla",
+  "Real Club Deportivo Mallorca",     "mallorca",
+  "Valencia CF",                      "valencia-cf",
+  "Deportivo Alavés",                 "Deportivo-Alaves",
+  "Elche CF",                         "elche",
+  "Levante UD",                       "Levante-Ud",
+  "Real Oviedo",                      "Real-Oviedo",
+  "Real Valladolid",                  "real-madrid",
+  "Arsenal FC",                       "arsenal-fc",
+  "Liverpool FC",                     "liverpool-fc",
+  "Manchester City FC",               "manchester-city",
+  "Manchester United FC",             "manchester-united",
+  "Chelsea FC",                       "chelsea",
+  "Tottenham Hotspur FC",             "tottenham-hotspur",
+  "Newcastle United FC",              "newcastle-united",
+  "Aston Villa FC",                   "aston-villa",
+  "Brighton & Hove Albion FC",        "brighton-and-hove-albion",
+  "Brentford FC",                     "brentford",
+  "Fulham FC",                        "fulham",
+  "Crystal Palace FC",                "crystal-palace",
+  "Everton FC",                       "everton-fc",
+  "Nottingham Forest FC",             "nottingham-forrest",
+  "West Ham United FC",               "west-ham-united",
+  "Wolverhampton Wanderers FC",       "wolverhampton-wanderers",
+  "Burnley FC",                       "FC-Burnley",
+  "Leeds United FC",                  "leeds-united",
+  "Ipswich Town FC",                  "arsenal-fc",
+  "Sunderland AFC",                   "Afc-Sunderland",
+  "Leicester City FC",                "brentford",
+  "Southampton FC",                   "west-ham-united",
+  "FC Bayern München",                "bayern-munich",
+  "BVB 09 Borussia Dortmund",         "borussia-dortmund",
+  "Bayer 04 Leverkusen",              "bayer-04-leverkusen",
+  "Rasen Ballsport Leipzig",          "rb-leipzig",
+  "Eintracht Frankfurt",              "eintracht-frankfurt",
+  "VfB Stuttgart 1893",               "vfb-stuttgart",
+  "SC Freiburg",                      "sc-freiburg",
+  "TSG 1899 Hoffenheim",              "tsg-1899-hoffenheim",
+  "Borussia VfL Mönchengladbach",     "borussia-monchengladbach",
+  "FC Augsburg",                      "augsburg",
+  "1. FSV Mainz 05",                  "fsv-mainz-05",
+  "VfL Wolfsburg",                    "vfl-wolfsburg",
+  "SV Werder Bremen",                 "werder-bremen",
+  "1. FC Union Berlin",               "union-berlin",
+  "1. FC Heidenheim 1846",            "1.FC-Heidenheim-1846",
+  "1. FC Köln",                       "koln",
+  "Hamburger SV",                     "Hamburger-Sv",
+  "Kieler SV Holstein 1900",          "augsburg",
+  "VfL Bochum 1848",                  "augsburg",
+  "FC St. Pauli",                     "Fc-St.-Pauli",
+  "FC Internazionale Milano",         "internazionale",
+  "Juventus FC",                      "juventus",
+  "SSC Napoli",                       "napoli",
+  "AC Milan",                         "ac-milan",
+  "AS Roma",                          "as-roma",
+  "SS Lazio",                         "s.s.-lazio",
+  "Atalanta Bergamasca Calcio",       "atalanta",
+  "ACF Fiorentina",                   "acf-fiorentina",
+  "Bologna FC 1909",                  "bologna-fc-1909",
+  "Torino FC",                        "torino-fc",
+  "Udinese Calcio",                   "udinese",
+  "Cagliari Calcio",                  "cagliari-calcio",
+  "Hellas Verona FC",                 "hellas-verona",
+  "US Lecce",                         "lecce",
+  "US Sassuolo Calcio",               "u.s.-sassuolo",
+  "Genoa CFC",                        "Genua-CFC",
+  "US Cremonese",                     "cremonese",
+  "Parma Calcio 1913",                "Parma-Calcio-1913",
+  "SS Monza 1912",                    "augsburg",
+  "Venezia FC",                       "augsburg",
+  "Empoli FC",                        "augsburg",
+  "Paris Saint-Germain FC",           "paris-saint-germain",
+  "Olympique de Marseille",           "olympique-de-marseille",
+  "Olympique Lyonnais",               "olympique-lyonnais",
+  "Lille OSC Métropole",              "losc-lille",
+  "AS Monaco FC",                     "monaco",
+  "RC Strasbourg Alsace",             "rc-strasbourg",
+  "OGC Nice Côte d'Azur",            "nice",
+  "Stade Rennais FC",                 "stade-rennais",
+  "Toulouse FC",                      "toulouse",
+  "Racing Club de Lens",              "lens",
+  "Auxerre",                          "auxerre",
+  "Stade Brestois 29",                "brest",
+  "Angers SCO",                       "angers-sco",
+  "FC Lorient",                       "lorient",
+  "FC Metz",                          "FC-Metz",
+  "Paris FC",                         "Paris-Fc",
+  "Le Havre AC",                      "Le-Havre-AC",
+  "Montpellier HSC",                  "monaco",
+  "AC Pisa 1909",                     "Pisa-Sporting-Club",
+  "Calcio Como",                      "Como-1907",
+  "UD Las Palmas",                    "getafe",
+  "CD Leganés",                       "getafe",
+  "Stade de Reims",                   "lens"
+)
+
+df_clusters_venue <- df_clusters_venue %>%
+  mutate(
+    Liga = case_when(
+      Liga == "la-liga"        ~ "LaLiga",
+      Liga == "premier-league" ~ "Premier League",
+      Liga == "bundesliga"     ~ "Bundesliga",
+      Liga == "serie-a"        ~ "Serie A",
+      Liga == "ligue-1"        ~ "Ligue 1"
+    ),
+    Temporada = case_when(
+      Temporada == "2024/25" ~ "2024/2025",
+      Temporada == "2025/26" ~ "2025/2026",
+      TRUE ~ Temporada
+    )
+  )
+
+df_clusters_venue <- df_clusters_venue %>%
+  left_join(equipo_map, by = c("Equipo" = "nombre_largo")) %>%
+  left_join(clusters_global, by = c("nombre_corto" = "Equipo", "Liga", "Temporada")) %>%
+  mutate(cluster_global = factor(cluster_km)) %>%
+  select(-cluster_km, -nombre_corto)
+
+df_clusters_venue %>%
+  filter(!is.na(cluster_global)) %>%
+  nrow()
+
+df_clusters_venue %>%
+  filter(!is.na(cluster_global)) %>%
+  select(Liga, Temporada, Equipo, cluster_global, cluster_home, cluster_away, cambia_cluster) %>%
+  arrange(Liga, Temporada, Equipo) %>%
+  kable() %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+
+
+```
+```
+
+  Para estudiar si los equipos mantienen su estilo de juego independientemente del contexto (local o visitante), construimos versiones simplificadas de las dimensiones del clustering separadas por venue. Dado que footystats_historico.csv no contiene todas las variables originales del Objetivo 1, aproximamos tres de las cinco dimensiones con las variables disponibles: D1 (posesión y goles como proxy del volumen de juego), D2 (xG y goles como proxy del ataque) y D3 (xG encajado, porterías a cero y goles concedidos como proxy de la solidez defensiva). Las dimensiones D4 (riesgo y pérdidas de balón) y D5 (fase táctica) no tienen equivalentes en footystats y quedan fuera del análisis. Para cada equipo-temporada se calculan seis scores: uno por dimensión en casa y otro fuera, aplicando z-score dentro de cada liga y temporada.Para asignar un cluster a cada perfil de casa y fuera, se utilizan los centroides exactos del k-means del Objetivo 1. Se calcula la distancia euclídea entre el perfil del equipo en las tres dimensiones disponibles y cada centroide, asignando el cluster más cercano. Esta asignación es orientativa dado que solo se usan tres de las cinco dimensiones originales.Finalmente, antes de cruzar los clusters globales del Objetivo 1 con los datos de footystats, se homogenizan los nombres de liga, temporada y equipo entre ambas fuentes mediante un diccionario de equivalencias.
+  
+  En cuanto a la tabla resultante, la tabla muestra para cada equipo-temporada su cluster global (estilo de juego general calculado en el Objetivo 1), su cluster en casa, su cluster fuera, y si hay cambio entre ambos contextos.
+
+
+  De los 184 equipos-temporada con cluster global disponible, la mayoría cambian de cluster entre casa y fuera, lo que indica que el estilo de juego sí se ve afectado por el contexto. Esto es coherente con los resultados de las hipótesis anteriores: jugar en casa o fuera no es indiferente tácticamente.
+
+  Los equipos que mantienen el mismo cluster en los tres contextos son los que tienen una identidad táctica más sólida e independiente del venue:
+
+        -FC Barcelona (C2_Elite en global, home y away) — Es el ejemplo más claro de consistencia absoluta. Tanto en casa como fuera domina con posesión y              ataque, lo que refleja su capacidad de imponer su juego en cualquier campo.
+        -Real Madrid CF (C2_Elite en global, home y away) — Igual que el Barcelona, mantiene su perfil de élite ofensiva independientemente del contexto.
+        -Liverpool FC y Manchester City FC — Ambos en C2_Elite en los tres contextos, confirmando que los grandes de la Premier también tienen una identidad            muy consolidada.
+        -FC Internazionale Milano y Paris Saint-Germain FC — Mantienen C2_Elite en ambos contextos, coherente con su dominio en sus respectivas ligas.
+        -Athletic Club Bilbao y Rayo Vallecano — Mantienen C1_Intensidad en casa y fuera, reflejando que su estilo presionante e intenso es una seña de                 identidad que no depende del campo.
+        -FC Bayern München — C2_Elite consistente en ambas temporadas y en ambos contextos, el equipo más dominante de la Bundesliga.
+
+
+  Los equipos con mayor discrepancia entre su cluster global y sus clusters de casa y fuera son los más interesantes tácticamente:
+
+        -Juventus FC (C2_Elite global, C2_Elite en casa pero C1_Intensidad fuera en 2024/25) — Cuando juega fuera pierde su perfil dominante y se convierte en          un equipo más intenso y vertical, lo que sugiere que su dominio depende mucho del factor campo.
+        -Atalanta Bergamasca Calcio (C2_Elite global, C2_Elite en casa pero C3_Posesion fuera) — Fuera de casa pierde verticalidad y se vuelve más posesional           pero menos peligroso.
+        -Bayer 04 Leverkusen (C3_Posesion global, C2_Elite en casa pero C1_Intensidad fuera) — En casa eleva su nivel hasta la élite pero fuera se convierte en          un equipo de transiciones, lo que refleja su doble cara táctica.
+        -Atletico de Madrid (C3_Posesion global en 24/25, C2_Elite en casa pero C1_Intensidad fuera) — El Atlético en casa propone más y genera más peligro,            pero fuera adopta un perfil más intenso y defensivo, coherente con su conocida dualidad táctica.
+        -VfL Wolfsburg (C4_BloqueB global, C3_Posesion en casa pero C1_Intensidad fuera) — Un equipo que en casa intenta proponer pero fuera se repliega                completamente.
+
+
+  Se observa un patrón claro: los equipos del C2_Elite (élite ofensiva) son los más consistentes, manteniendo su perfil en ambos contextos. Tiene sentido porque son equipos con tanta calidad que pueden imponer su juego independientemente del venue. En cambio, los equipos del C1_Intensidad y C3_Posesion son los más variables: en casa tienden a subir hacia C2_Elite y fuera caen hacia C4_BloqueB, lo que indica que su estilo depende más del contexto. Los equipos del C4_BloqueB son también bastante consistentes pero por el motivo contrario: simplemente no tienen recursos para cambiar su juego en ningún contexto.
+  
+  
+  Si observamos los equipos que tienen un cambio en cuanto a fuera y en casa, cogiendo la temporada 2024/25, y observamos la clasificación de estos equipos en sus respectivas ligas, observamos que no tiene influencia ese cambio en su posición, ya que por ejemplo en la liga española hay un cambio que es el Atlético de Madrid, que quedó tercero, en cambio, también tenemos el Alavés que quedó más por abajo, también pasa en la Bundesliga por ejemplo donde el leverkusen o el Dortmund cambian, los cuales quedan por arriba en la clasificación, pero tenemos el Wolfsburg que queda más abajo. Es decir, está repartido. Lo que si se ve es el tipo de cambio.En unos de los ejemplos que hemos visto, el del Atlético de Madrid que quedó tercero pasa de élite en casa a intensidad fuera, es decir son estilos de juego diferentes, uno más dominador en casa lo que tiene sentido, pero fuera meten intensidad y es un estilo que tiene sentido que lo tenga un equipo grande. Sin embargo, de equipos más abajo en la tabla, el Valencia por ejemplo, pasa de intensidad en casa, lo que tiene sentido, ya que juegan con su afición y juegan más fuerte, y fuera de casa pasan a bloque bajo, siendo dominados. Por lo tanto, el que cambie no tiene que ver con la clasificación, pero en muchos equipos si que tiene que ver la clasificación con la manera en que cambia su estilo de juego.
+  
+  El análisis de los cambios de cluster revela un patrón claro y consistente: los equipos tienden a bajar de nivel táctico cuando juegan fuera de casa. Los dos cambios más frecuentes son de C1_Intensidad a C4_BloqueB (8 equipos) y de C2_Elite a C1_Intensidad (otros 8), lo que indica que incluso los equipos más dominantes en casa moderan su propuesta cuando juegan como visitantes. En conjunto, la gran mayoría de movimientos son descendentes en la jerarquía táctica, desde estilos más activos y dominantes hacia perfiles más reactivos y contenidos. Solo 8 equipos muestran un movimiento ascendente fuera de casa, pasando de C1_Intensidad a C3_Posesion o C2_Elite, lo que sugiere que algunos equipos de perfil intenso se liberan tácticamente cuando juegan sin la presión del campo propio. Este patrón es coherente con la ventaja local demostrada en las hipótesis anteriores: jugar en casa no solo da más puntos, sino que también permite a los equipos expresar mejor su identidad táctica.
+
+
+
+
+

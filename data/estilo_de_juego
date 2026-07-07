@@ -1,0 +1,36 @@
+Dimensión 1: Construcción y Volumen de Juego (35 variables)
+Mide qué tanto tiene el balón el equipo y cómo lo mueve desde atrás.
+Variables incluidas: Todos los Total successful passes (por tipo: low, diagonal, clearance; y por zona: own box, 1st third, 2nd third, final third, wings, half spaces, centre). 
+Incluye también los Successful passes in % de todas esas zonas y tipos.
+Significado: Un valor alto aquí define equipos de Posesión.
+
+
+Dimensión 2: Progresión y Verticalidad (24 variables)
+Mide la capacidad de ganar metros y eliminar rivales.
+Variables incluidas: Expected Threat (xT) , Progressive passes (PrgP) , Progressive carries (PrgC) , Progressive passes received (PrgR) , Initiate dangerous attacks , Successful dribbles.
+Acciones ofensivas por zona: Number of offensive actions (desde own box hasta 3rd part, incluyendo bandas y centros) y las Offensive receptions en todas las zonas.
+
+
+"""Dimensión 3: Finalización y Eficacia (25 variables)
+Mide qué tan peligroso es el equipo cuando llega al área.
+Variables incluidas: Xg total, Open play Xg, Set piece Xg, Xg average per shot.
+Goles y Ratios: Goals (totales, cabeza, pie, falta, penal, larga distancia) , Assists , Shots on Goal , Shots on goal / Goal Ratio.
+Calidad de definición: Xg Ratio , xG over/under y todas las métricas de Goals minus Xg (header, free-kick, long/short distance).
+
+
+Dimensión 4: Comportamiento Defensivo y Duelos (25 variables)
+Mide cómo y dónde defiende el equipo.
+Variables incluidas: Expected Threat Against (xTA) , Defensive stability , Interception, Tackles, Block, Clearances by foot.
+Duelos: Ground duels y Ariel duels (totales, ganados, perdidos y %).
+Recuperaciones: Ball regains total y por zonas (own box, 1st, 2nd, final third y opponent box).
+
+
+Dimensión 5: Riesgo, Fases y Errores (20 variables)
+Mide la limpieza del juego y el contexto de los toques.
+Pérdidas: Critical ball losses , Ball losses total y pérdidas por zona/tipo (low pass, diagonal, clearance, headers, zones).
+Toques por Fase: Offensive touches y Defensive touches en: Ball possession, Attacking Transition, Defensive Transition, Set Pieces y Second Balls.
+
+
+-Coeficiente 1 para todas las variables y sacamos la media
+-Elegir variables representativas de cada dimensión
+-

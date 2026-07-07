@@ -1,0 +1,130 @@
+﻿Métrica,Explicación
+Expected Threat,"Expected Threat (xT) measures how much a team’s chance of scoring changes when the ball is moved from one location on the pitch to another. The pitch is divided into zones, each with a value reflecting the probability of scoring if the ball is in that zone. Every on-ball action (pass, carry, dribble, sometimes reception) gets a value equal to the increase (or decrease) in the team’s scoring probability when the ball moves from the start zone to the end zone. Summing these changes across a match or season gives a player’s or team’s total xT contributed by their actions."
+Expected Threat Against,"Expected Threat Against (often written xTA or xT against) applies the same idea from the defensive point of view. It measures how much the opponent’s chance of scoring changes during their possessions against your team. When the opposition progresses the ball into more dangerous zones, the xTA you concede increases; when you prevent progression or force the ball back into safer areas, you reduce xTA conceded. Aggregated over time, xTA describes how much threat a team allows through opponent ball progression, and at player level it can be used to evaluate how well defenders and midfielders limit dangerous ball movement."
+Critical ball losses,"Number of turnovers in possession in which 4 or more teammates are removed from the game (not goal side of the ball). These ball losses are particularly serious because there are few teammates behind the ball, therefore increasing the risk of conceding a goal."
+Initiate dangerous attacks,"Initiating dangerous attacks with the ball, play in advanced areas, penetrating the opposition defence. A deadly pass from a midfield to a the striker, who is then free in front of the goal, bypasses a certain amount of defenders. 78% of the teams with a better result in this metric won their games."
+Xg Ratio,"The ratio of the Xg value in relation to the goals scored. The lower the value, the better the goalscorer."
+Goals,Sin explicación disponible.
+Assists,"Creating goals, playing the final pass."
+Goals by long distance shot,Goal after a shot from more than 22 metres
+Goals by head,Goals by head
+Penalty goals,Penalty goals
+Goals by freekick,Goals by freekick
+Goals by foot,Sin explicación disponible.
+Shots on Goal,Sin explicación disponible.
+Shots on goal / Goal Ratio,Describes the ratio of shots on goal and the number of goals. The ideal value would be 100% - every shot is a goal.
+Goals conceeded,Sin explicación disponible.
+Goals by head conceeded,Sin explicación disponible.
+Goals by foot conceeded,Sin explicación disponible.
+Shots on goal conceeded,Sin explicación disponible.
+Goals per 90 min conceeded,Sin explicación disponible.
+Progressive passes (PrgP),"Number of successful offensive actions by a player or a team (dribblings, passes, crosses)"
+Progressive passes received (PrgR),"Number of successful offensive actions in which a player is found as a receiver (dribblings, passes, crosses) and opponent players have been bypassed"
+Total successful passes by low pass,Pass that reaches the teammate. in this case a diagonal pass.
+Total successful passes by diagonal pass,Pass that reaches the teammate. In this case a diagonal pass.
+Total successful passes by clearance by foot,Pass that reaches the teammate. in this case a low pass. In this case a clearance.
+Total successful passes by throw-ins,Pass that reaches the teammate. In this case after a throw in.
+Total successful passes by corners,Pass that reaches the teammate. In this case after a corner.
+Total successful passes from own box,Pass that reaches the team-mate. Here specifically: A pass FROM the ‘own box’ to another area of the field.
+Total successful passes from 1st third,Pass that reaches the other player. Here specifically: A pass FROM the area ‘1st third of the field’ to another area of the field.
+Total successful passes from 2nd third,Pass that reaches the other player. Here specifically: A pass FROM the ‘middle third’ area to another area of the field.
+Total successful passes from final third,Pass that reaches the other player. Here specifically: A pass FROM the ‘last third’ area to another area of the field.
+Total successful passes from opponents box,Pass that reaches the teammate.
+Total successful passes from right wing,Pass that reaches the teammate.
+Total successful passes from right half space,Pass that reaches the teammate. Here played FROM right half space
+Total successful passes from centre,Pass that reaches the teammate. Here from the center.
+Total successful passes from left half space,Pass that reaches the teammate. Here from the left half space
+Total successful passes from left wing,Pass that reaches the teammate. Here from the left wing.
+Succesful passes in % by low pass,Pass that reaches the teammate. in this case a diagonal pass.
+Succesful passes in % by diagonal pass,Pass that reaches the teammate. In this case a diagonal pass.
+Succesful passes in % by throw-ins,Pass that reaches the teammate. In this case after a throw in.
+Succesful passes in % by corners,Pass that reaches the teammate. In this case after a corner.
+Succesful passes in % by clearance by foot,Pass that reaches the teammate. in this case a low pass. In this case a clearance.
+Succesful passes in % from own box,Pass that reaches the team-mate. Here specifically: A pass FROM the ‘own box’ to another area of the field.
+Succesful passes in % from 1st third,Pass that reaches the other player. Here specifically: A pass FROM the area ‘1st third of the field’ to another area of the field.
+Succesful passes in % from 2nd third,Pass that reaches the other player. Here specifically: A pass FROM the ‘middle third’ area to another area of the field.
+Succesful passes in % from final third,Pass that reaches the other player. Here specifically: A pass FROM the ‘last third’ area to another area of the field.
+Succesful passes in % from opponents box,Pass that reaches the teammate.
+Succesful passes in % from left wing,Pass that reaches the teammate. Here from the left half space
+Succesful passes in % from left half space,Pass that reaches the teammate. Here from the left wing.
+Succesful passes in % from centre,Pass that reaches the teammate. Here from the center.
+Succesful passes in % from right half space,Pass that reaches the teammate.
+Succesful passes in % from right wing,Pass that reaches the teammate. Here played FROM right half space
+Offensive touches in phase Ball possession,Any touch on the ball where a teammate has previously been on the ball is called an offensive touch. In this case in the phase of ball possession of own team.
+Offensive touches in phase Attacking Transition,"Any touch on the ball where a teammate has previously been on the ball is called an offensive touch. In this case in the phase ""attacking transition""."
+Offensive touches in phase Set Pieces,Any touch on the ball where a teammate has previously been on the ball is called an offensive touch. In this case in the opponents box.
+Offensive touches in phase Second Balls,"Any touch on the ball where a teammate has previously been on the ball is called an offensive touch. In this case in the phase ""second ball"""
+Defensive touches in phase Out of Possession,Ball contacts in defensive play (when opposition team has been in possession).
+Defensive touches in phase Defensive Transition,Ball contacts in defensive play (when opposition team has been in possession).
+Defensive touches in phase Set Pieces,Any touch on the ball where an opposition player has previously been on the ball is called a defensive touch. Hier nach einer Standard Aktion.
+Defensive touches in phase Second ball,"Any touch on the ball where an opposition player has previously been on the ball is called a defensive touch. In this case after a ""second ball""."
+Total touches in phase Set Pieces,Sin explicación disponible.
+Total touches in phase Second ball,Sin explicación disponible.
+Ball losses by low passes,Pass that goes to the opponent or out of play. Here by low pass
+Ball losses by diagonal pass,Pass that goes to the opponent or out of play. Here by diagonal pass.
+Ball losses by clearance by foot,Pass that goes to the opponent or out of play. Here by clearance.
+Ball losses by headers,Pass that goes to the opponent or out of play. Here by headers.
+Ball losses by throw-in,Pass that goes to the opponent or out of play. Here after a throw in.
+Ball losses by corners,Pass that goes to the opponent or out of play. Here by corners
+Ball losses in own box,Pass that goes to the opponent. Here specifically: the pass that is intercepted was played FROM the area ‘own penalty area’
+Ball losses in first third,Pass that goes to the opponent. Here specifically: the pass that is intercepted was played FROM the ‘first third of the pitch’ area
+Ball losses in second third,Pass that goes to the opponent. Here specifically: the pass that is intercepted was played FROM the ‘centre third of the pitch’ area
+Ball losses in final third,Pass that goes to the opponent. Here specifically: the pass that is intercepted was played FROM the space ‘last third of the pitch’
+Ball losses in opponent box,Pass that goes to the opponent. Here specifically: the pass that is intercepted was played FROM the area ‘opponent's box’
+Ball losses total,Sin explicación disponible.
+Ball regains total,Number of offensive captures of the ball. Conquering the ball after the opponent's pass.
+Ball regains in own box,"Number of offensive ball recoveries. Here specifically: From which area was the pass played, which was then intercepted -> here own box"
+Ball regains frist third of pitch,"Number of offensive ball recoveries. Here specifically: From which area was the pass played, which was then intercepted -> here frist third of pitch"
+Ball regains second third of pitch,Number of offensive ball recoveries. Here specifically: IN which area was the pass intercepted that was played by the opponent -> here middle third
+Ball regains in final third of pitch,Number of offensive ball recoveries. Here specifically: IN which area was the pass intercepted that was played by the opponent -> here last third
+Ball regains in opponents box,Number of offensive ball recoveries. Here specifically: IN which area was the pass intercepted that was played by the opponent -> here the opponent's box
+Ground duels won,Won ground duel.
+Ground duels lost,Lost ground duel.
+Ariel duels won,Won aerial duel.
+Ariel duels lost,Lost aerial duel.
+Interception,Any touch on the ball where an opposition player has previously been on the ball is called a defensive touch. In this case an interception.
+Ground duel,Any touch on the ball where an opposition player has previously been on the ball is called a defensive touch. In this case a ground duel.
+Header defensive,Any touch on the ball where an opposition player has previously been on the ball is called a defensive touch. In this case a defensive header.
+Block,Any touch on the ball where an opposition player has previously been on the ball is called a defensive touch. In this case a blocked ball.
+Tackles,Sin explicación disponible.
+Clearances by foot,Sin explicación disponible.
+Ground duels total,Sin explicación disponible.
+Ground duels won %,Sin explicación disponible.
+Ground duels lost %,Sin explicación disponible.
+Ariel duels total,Sin explicación disponible.
+Ariel duels won %,Sin explicación disponible.
+Ariel duels lost %,Sin explicación disponible.
+Defensive stability,The ability to defend well
+Progressive carries (PrgC),Number of successful offensive dribblings with bypassed opponents by a player or a team
+Succesful dribbles,Sin explicación disponible.
+Number of offensive actions from own box,The number of opponents a player or team has outplayed from their own box.
+Number of offensive actions from 1st part of pitch,The number of opponents a player or team has outplayed FROM the first third.
+Number of offensive actions from 2nd part of pitch,The number of opponents a player or team has outplayed FROM the middle third
+Number of offensive actions from 3rd part of pitch,The number of opponents a player or team has outplayed from the final third
+Number of offensive actions in 1st part of pitch,"Number of actions with which opponents could be bypassed (dribbling, passing, crossing, standard). Here specifically IN which space this pass or dribble was played -> 1st third of the pitch"
+Number of offensive actions in 2nd part of pitch,"Number of actions with which opponents could be bypassed (dribbling, passing, crossing, standard). Here specifically IN which space this pass or dribble was played -> middle third of the pitch"
+Number of offensive actions in 3rd part of pitch,"Number of actions with which opponents could be bypassed (dribbling, passing, crossing, standard). Here specifically IN which space this pass or dribble was played -> final third of the pitch"
+Number of offensive actions into the opponent's box,"Number of actions with which opponents could be bypassed (dribbling, passing, crossing, standard). Here specifically IN which space this pass or dribble was played -> into the box"
+Number of offensive actions from the right wing,"Number of actions with which opponents could be bypassed (dribbling, passing, crossing, standard). Here specifically OUT of which space this pass or dribble was played -> right wing side of the pitch"
+Number of offensive actions from half-right,"Number of actions with which opponents could be bypassed (dribbling, passing, crossing, standard). Here specifically OUT of which space this pass or dribble was played -> right half space of the pitch"
+Number of offensive actions from the centre,"Number of actions with which opponents could be bypassed (dribbling, passing, crossing, standard). Here specifically OUT of which space this pass or dribble was played -> center lane of the pitch"
+Number of offensive actions from half-left,"Number of actions with which opponents could be bypassed (dribbling, passing, crossing, standard). Here specifically OUT of which space this pass or dribble was played -> left half space of the pitch"
+Number of offensive actions from the left wing,"Number of actions with which opponents could be bypassed (dribbling, passing, crossing, standard). Here specifically OUT of which space this pass or dribble was played -> left wing of the pitch"
+Number of offensive receptions in 1st part of pitch,Number of successful offensive actions in which a player is found as a receiver in the first third of the pitch and opponent players have been bypassed
+Number of offensive receptions in 2nd part of pitch,Number of successful offensive actions in which a player is found as a receiver in the middle third of the pitch and opponent players have been bypassed
+Number of offensive receptions in 3rd part of pitch,Number of successful offensive actions in which a player is found as a receiver in the last third of the pitch and opponent players have been bypassed
+Number of offensive receptions in opponent's box,Number of successful offensive actions in which a player is found as a receiver in the opponents box and opponent players have been bypassed
+Xg total,"Shot-based xG tell how high the scoring probability of a goal shot is, taking into account many parameters. At player and team level, the shot-based xG indicate how many goals would have been statistically expected for the player or team on the basis of the goals scored. The comparison with the goals actually scored allows a statement to be made about the finishing efficiency. The same statement can be made about the defence by comparing the opponent's xG with the goals conceded."
+Xg long distance,"Shot-based xG tell how high the scoring probability of a goal shot is, taking into account many parameters. Here based on a long range shot (more than 22 Meters)"
+Xg with head,"Shot-based xG tell how high the scoring probability of a goal shot is, taking into account many parameters. Here based on a header."
+Xg with penalites,"Shot-based xG tell how high the scoring probability of a goal shot is, taking into account many parameters. Here based on a penalty"
+Open play Xg,Open play Xg value
+Set piece Xg,Set piece Xg
+Xg average per shot,Xg average per shot
+Xg with foot,Xg with foot
+xG over/under,"Goals minus Xg value. The higher the value, the better. If the value is high, the player has scored many goals from chances with a low Xg. A negative value indicates that the player is a not good a scoring goals."
+Goals minus Xg header,"Header goals minus Xg value. The higher the value, the better. If the value is high, the player has scored many goals from chances with a low Xg. A negative value indicates that the player is a not good a scoring goals."
+Non-penalty xG (npxG),"Penalty goals minus Xg value. The higher the value, the better. If the value is high, the player has scored many goals from chances with a low Xg. A negative value indicates that the player is a not good a scoring goals."
+Goals minus Xg free-kick,"Free kick goals minus Xg value. The higher the value, the better. If the value is high, the player has scored many goals from chances with a low Xg. A negative value indicates that the player is a not good a scoring goals."
+Goals minus Xg long distance shot,"Long distance goals (more than 22 meters) minus Xg value. The higher the value, the better. If the value is high, the player has scored many goals from chances with a low Xg. A negative value indicates that the player is a not good a scoring goals."
+Goals minus Xg short distance shot,"Short distance goals (less than 10 meters)minus Xg value. The higher the value, the better. If the value is high, the player has scored many goals from chances with a low Xg. A negative value indicates that the player is a not good a scoring goals."

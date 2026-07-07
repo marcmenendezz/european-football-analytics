@@ -1,0 +1,1625 @@
+---
+title: 'Objetivo 3: Análisis de jugadores'
+author: '"Marc Menéndez"'
+date: "2026-04-22"
+output:
+  html_document: default
+  pdf_document: default
+---
+
+# Limpieza
+
+## Librerías
+
+-   `tidyverse`: Conjunto de paquetes para manipular datos, leer CSVs, aplicar funciones a vectores y trabajar con texto.
+
+-   `stringi`: Utilidades avanzadas de texto, comoquitar acentos al normalizar nombres de jugadores y equipos.
+
+-   `stringdist`: Calcula distancias entre cadenas de texto. Es la base del *fuzzy matching* que nos permite emparejar nombres parecidos pero no idénticos entre los dos datasets.
+
+\-`knitr`: Permite generar informes dinámicos entrelazando código ejecutable y sus resultados directamente dentro de documentos de texto
+
+```{r}
+library(tidyverse)
+library(stringi)
+library(stringdist)
+library(knitr)
+```
+
+## Carga del CSV principal
+
+```{r}
+df_raw <- read_csv("fotmob_output/totes_les_lligues.csv",
+                   locale = locale(encoding = "UTF-8"),
+                   show_col_types = FALSE)
+
+cat(nrow(df_raw), "jugadores,", ncol(df_raw), "columnas")
+```
+
+## Eliminación de columnas duplicadas
+
+El CSV original tenía varias columnas que medían exactamente lo mismo bajo nombres distintos. Por ejemplo, `Stat_Goals` y `Shooting_Goals` contienen los goles del jugador, pero la versión `Stat_` más valores faltantes.
+
+Para evitar redundancia, eliminamos esta lista de columnas:
+
+```{r}
+cols_a_eliminar <- c(
+  "Distribution_Accurate long balls", "Distribution_Accurate passes",
+  "Distribution_Assists",             "Distribution_Chances created",
+  "Distribution_Long ball accuracy",  "Distribution_Pass accuracy",
+  "Distribution_xA",
+  "Stat_Assists", "Stat_Clean sheets", "Stat_Goals",
+  "Stat_Goals conceded", "Stat_Red cards", "Stat_Yellow cards",
+  "Goalkeeping_Penalties conceded", "Goalkeeping_Clean sheets"
+)
+
+df_raw <- df_raw %>% select(-all_of(cols_a_eliminar))
+```
+
+## Normalización de los nombres de columnas
+
+Los nombres originales tenían prefijos de categoría (`Shooting_Goals`, `Defending_Tackles`...), espacios en blanco y mayúsculas.
+
+Por tanto, definimos una función que aplica las siguientes reglas a cada nombre:
+
+-   Si empieza por `_`, simplemente le quita el guion bajo inicial.
+-   Si es la columna `Jugador`, la pasa a `jugador` en minúsculas.
+-   Para el resto, elimina el prefijo de categoría (todo lo que va antes del primer `_`), pasa a minúsculas, sustituye espacios por `_` y limpia caracteres especiales.
+
+```{r}
+nuevo_nombre <- function(x) {
+  if (startsWith(x, "_"))  return(sub("^_", "", x))
+  if (x == "Jugador")      return("jugador")
+  
+  sin_prefijo <- sub("^[^_]+_", "", x)         # quita prefijo de categoría
+  n <- tolower(sin_prefijo)                    # a minúsculas
+  n <- gsub(" ", "_", n)                       # espacios → _
+  n <- gsub("[^a-z0-9_%]", "", n)              # quita caracteres raros
+  n <- gsub("_+", "_", n)                      # _ duplicados → uno solo
+  n <- gsub("^_|_$", "", n)                    # quita _ al inicio/final
+  n
+}
+
+names(df_raw) <- sapply(names(df_raw), nuevo_nombre)
+
+cat("Tras limpieza de columnas:", ncol(df_raw), "cols\n")
+```
+
+## Cambios de formato en las columnas
+
+Varias columnas venían en formato de texto y necesitábamos convertirlas a un formato manejable:
+
+-   **Posición:** llegaba como un diccionario de Python tipo `{'key': 'defender_long', 'fallback': 'Defender'}`. Con una expresión regular extraemos solo el valor del campo `fallback`, que es la posición (`Defender`, `Midfielder`, `Attacker`, `Keeper`).
+
+-   **Valor de mercado:** llegaba como cadenas tipo `"€31.5m"` o `"€150k"`. La función `case_when()` distingue tres casos: si termina en `m` lo multiplica por un millón, si termina en `k` por mil, y si no, lo deja como número.
+
+-   **Altura, edad:** quitamos el sufijo `" cm"` y forzamos a numérico. `suppressWarnings()` evita los avisos cuando alguna celda no se pueda convertir y se quede como `NA`.
+
+-   **Pie, país:** se renombran sin transformación, solo para tener nombres limpios.
+
+Al final del bloque eliminamos las columnas originales (ya transformadas) y otras que no usaremos.
+
+```{r parseo-campos}
+df <- df_raw %>%
+  mutate(
+    posicion = str_extract(posicio, "(?<='fallback': ')[^']+"),
+    
+    market_value_eur = case_when(
+      str_detect(market_value, "m$") ~
+        as.numeric(str_replace_all(market_value, "[€m]", "")) * 1e6,
+      str_detect(market_value, "k$") ~
+        as.numeric(str_replace_all(market_value, "[€k]", "")) * 1e3,
+      TRUE ~ suppressWarnings(as.numeric(str_replace(market_value, "€", "")))
+    ),
+    
+    altura_cm = suppressWarnings(as.numeric(str_replace(height, " cm", ""))),
+    edad      = suppressWarnings(as.numeric(age)),
+    
+    pie  = preferred_foot,
+    pais = country
+  ) %>%
+  select(-posicio, -market_value, -height, -age,
+         -preferred_foot, -country, -contract_end, -shirt)
+
+```
+
+## Filtrado por minutos jugados
+
+Los jugadores que han disputado muy pocos minutos generan estadísticas poco representativas. Por ejemplo, un jugador con 30 minutos puede tener un valor de "goles por 90 minutos" engañosamente alto. Para evitar este ruido, filtramos a quienes han jugado al menos **900 minutos**, equivalente a 10 partidos completos.
+
+Tras el filtro, mostramos cuántos jugadores quedan separando entre porteros y jugadores de campo, ya que los analizaremos por separado más adelante.
+
+```{r}
+UMBRAL_MINUTOS <- 900  
+
+df_filt <- df %>% filter(minutes_played >= UMBRAL_MINUTOS)
+
+cat("\nTras filtro >=", UMBRAL_MINUTOS, "min: ", nrow(df_filt), "\n")
+cat("  Porteros:", sum(df_filt$posicion == "Keeper", na.rm = TRUE), "\n")
+cat("  Campo:   ", sum(df_filt$posicion != "Keeper", na.rm = TRUE), "\n")
+```
+
+## Normalización a per-90 minutos
+
+Las estadísticas originales son **totales acumulados** durante toda la temporada, lo cual es un problema, ya que los jugadores con más minutos tendrán generalmente un mayor número de estadísticas en cada variable. Para comparar a los jugadores de forma justa, todas las variables de conteo se transforman a su valor **por cada 90 minutos jugados** (un partido completo).
+
+Las variables que ya son ratios o porcentajes no se tocan, puesto que ya son comparables de esta forma.
+
+Definimos dos listas de variables a normalizar: una para jugadores de campo y otra para porteros. La función `normalizar_p90()` recorre cada variable de la lista, calcula el factor `minutos / 90` y crea una nueva columna con el sufijo `_p90`.
+
+```{r}
+vars_conteo_campo <- c(
+  "goals", "shots", "shots_on_target", "headed_shots",
+  "xg", "xg_excl_penalty", "xgot", "penalty_goals",
+  "assists", "chances_created", "big_chances_created",
+  "accurate_passes", "accurate_long_balls", "successful_crosses", "xa",
+  "aerials_won", "dispossessed", "dribbles", "duels_won", "fouls_won",
+  "touches", "touches_in_opposition_box",
+  "blocked_scoring_attempt", "clearances", "defensive_actions",
+  "dribbled_past", "fouls_committed", "interceptions",
+  "possession_won_final_3rd", "recoveries", "tackles",
+  "yellow_cards", "red_cards"
+)
+
+vars_conteo_gk <- c(
+  "saves", "goals_conceded", "goals_prevented", "high_claims",
+  "penalty_saves", "error_led_to_goal", "acted_as_sweeper",
+  "clean_sheets", "xg_against_while_on_pitch"
+)
+
+normalizar_p90 <- function(df, cols) {
+  factor <- df$minutes_played / 90
+  for (c in cols) {
+    if (c %in% names(df)) df[[paste0(c, "_p90")]] <- df[[c]] / factor
+  }
+  df
+}
+
+df_filt <- df_filt %>%
+  normalizar_p90(vars_conteo_campo) %>%
+  normalizar_p90(vars_conteo_gk)
+```
+
+## Separación de porteros y jugadores de campo
+
+Separamos a los porteros y a los jugadores de campo en **dos datasets**, que analizaremos por separado, cada uno con sus variables relevantes:
+
+-   `df_campo`: Jugadores de campo con variables ofensivas, de creación, pase, regate, defensa y duelos.
+-   `df_porteros`: Porteros con variables específicas (paradas, goles evitados, juego con los pies).
+
+En cada dataset conservamos los identificadores básicos (jugador, equipo, liga, posición), las variables de perfil (edad, altura, pie, país), el valor de mercado y las estadísticas medidas por 90 minutos.
+
+```{r}
+# Variables per-90 que existen en el dataframe
+cols_p90_campo <- paste0(vars_conteo_campo, "_p90")
+cols_p90_campo <- cols_p90_campo[cols_p90_campo %in% names(df_filt)]
+
+cols_p90_gk <- paste0(vars_conteo_gk, "_p90")
+cols_p90_gk <- cols_p90_gk[cols_p90_gk %in% names(df_filt)]
+
+# Variables que son ratios o % 
+vars_ratio_campo <- c("pass_accuracy", "long_ball_accuracy", "cross_accuracy",
+                      "aerials_won_%", "dribbles_success_rate",
+                      "duels_won_%", "rating")
+vars_ratio_campo <- vars_ratio_campo[vars_ratio_campo %in% names(df_filt)]
+
+vars_ratio_gk <- c("save_percentage", "penalty_save_%", "pass_accuracy",
+                   "long_ball_accuracy", "rating")
+vars_ratio_gk <- vars_ratio_gk[vars_ratio_gk %in% names(df_filt)]
+
+# Dataset de jugadores de campo
+df_campo <- df_filt %>%
+  filter(posicion != "Keeper") %>%
+  select(jugador, equip, lliga, posicion,
+         edad, altura_cm, pie, pais, market_value_eur,
+         minutes_played,
+         all_of(cols_p90_campo),
+         all_of(vars_ratio_campo))
+
+# Dataset de porteros
+df_porteros <- df_filt %>%
+  filter(posicion == "Keeper") %>%
+  select(jugador, equip, lliga, posicion,
+         edad, altura_cm, pie, pais, market_value_eur,
+         minutes_played,
+         all_of(cols_p90_gk),
+         all_of(vars_ratio_gk))
+
+cat("  df_campo:   ", nrow(df_campo), "jugadores x", ncol(df_campo), "cols\n")
+cat("  df_porteros:", nrow(df_porteros), "jugadores x", ncol(df_porteros), "cols\n")
+```
+
+## Carga y preparación de los salarios desde FBref
+
+El dataset principal no incluye salarios, pero sí los tenemos en otro CSV procedente de FBref. Debemos cargar ese fichero y prepararlo para emparejarlo con los jugadores. Para ello:
+
+1.  **Filtramos por la temporada actual** (`2025-2026`).
+2.  **Limpiamos el nombre del equipo:** en FBref viene como el nombre, seguido de la liga a la que pertenece entre paréntesis.
+3.  **Convertimos los salarios a numéricos**
+4.  **Resolvemos jugadores traspasados:** un jugador que ha cambiado de equipo a mitad de temporada aparece varias veces. Nos quedamos con el registro donde haya jugado más minutos.
+5.  **Limpiamos salarios cero:** Esto significa que el dato no está disponible", así que lo convertimos en `NA`.
+6.  **Filtramos** solo los que tienen salario conocido para no arrastrar `NA` durante el merge.
+
+```{r}
+df_fbref <- read_delim("bbdd_def/players_stats.csv",
+                       delim = ";",
+                       locale = locale(encoding = "UTF-8"),
+                       show_col_types = FALSE,
+                       name_repair = "unique") %>%
+  filter(Season == "2025-2026") %>%
+  mutate(
+    # Limpiar nombre de equipo
+    equipo_clean    = str_trim(str_replace(Team, "\\s*\\(.+\\)", "")),
+    
+    # Forzar tipo numérico en salarios 
+    salario_semanal = suppressWarnings(as.numeric(as.character(`Weekly Wages`))),
+    salario_anual   = suppressWarnings(as.numeric(as.character(`Annual Wages`))),
+    
+    # Minutos como numérico 
+    Min_num         = suppressWarnings(as.numeric(str_replace(Min, ",", "")))
+  ) %>%
+  
+  # Si un jugador tiene varios registros, nos quedamos con el de más minutos
+  group_by(Player, Season) %>%
+  slice_max(Min_num, n = 1, with_ties = FALSE) %>%
+  ungroup() %>%
+  select(Player, equipo_clean, salario_semanal, salario_anual) %>%
+  mutate(
+    
+    # 0 en FBref = dato no disponible → NA
+    salario_semanal = ifelse(salario_semanal == 0, NA_real_, salario_semanal),
+    salario_anual   = ifelse(salario_anual   == 0, NA_real_, salario_anual)
+  ) %>%
+  filter(!is.na(salario_semanal))
+
+cat("\nJugadores con salario:", nrow(df_fbref), "\n")
+```
+
+## Unificación de nombres de equipos
+
+Para emparejar jugadores entre los dos datasets necesitamos que coincidan no solo los nombres de los jugadores, sino también el equipo en el que juegan. FBref y nuestro dataset principal usan **nombres distintos para algunos equipos**.
+
+Por tanto, definimos un **diccionario de equivalencias** con los casos problemáticos. La función `unificar_equipo()` toma un nombre del dataset principal y, si está en el diccionario, lo traduce al nombre que usa FBref. Si no está, lo deja tal cual.
+
+Esta unificación garantiza que solo busquemos parecidos de nombre **dentro del mismo equipo**, evitando falsos positivos entre jugadores de diferentes clubes con nombres parecidos.
+
+```{r}
+mapa_equipos <- c(
+  "Atletico Madrid"          = "Atlético Madrid",
+  "Deportivo Alaves"         = "Alavés",
+  "1. FC Köln"               = "Köln",
+  "AFC Bournemouth"          = "Bournemouth",
+  "Bayer Leverkusen"         = "Leverkusen",
+  "Bayern München"           = "Bayern Munich",
+  "Borussia Dortmund"        = "Dortmund",
+  "Borussia Mönchengladbach" = "Mönchengladbach",
+  "FC Heidenheim"            = "Heidenheim",
+  "Inter"                    = "Internazionale",
+  "Real Oviedo"              = "Oviedo",
+  "St. Pauli"                = "St Pauli",
+  "VfB Stuttgart"            = "Stuttgart"
+)
+
+unificar_equipo <- function(x) {
+  ifelse(x %in% names(mapa_equipos), unname(mapa_equipos[x]), x)
+}
+```
+
+## Búsqueda del salario por jugador
+
+El emparejamiento por nombre exacto fallaría en muchos casos. Para resolverlo usamos **fuzzy matching**: calculamos qué tan parecidos son dos nombres y aceptamos el match si superan un umbral.
+
+Lo hacemos en dos pasos:
+
+**1. Normalizador de nombres.** La función `norm_name()` deja todos los nombres en una forma comparable: sin acentos , en minúsculas, sin puntuación y sin espacios extra.
+
+**2. Buscador de salario.** Para cada jugador del dataset principal, la función `buscar_salario()`:
+
+-   Traduce el nombre del equipo al estándar de FBref con `unificar_equipo()`.
+-   Filtra los **candidatos del mismo equipo** en FBref.
+-   Calcula la **similitud Jaro-Winkler** entre el nombre buscado y cada candidato. Esta métrica devuelve un valor entre 0 y 1, y está pensada precisamente para nombres propios.
+-   Si la mejor similitud supera el **umbral de 0.80**, acepta el match y devuelve el salario; si no, devuelve `NA`.
+
+El resultado es un *tibble* con cuatro columnas: el salario semanal, el anual, el nombre con el que hizo match (para auditar) y la similitud obtenida.
+
+```{r}
+# Normalizador de nombres
+norm_name <- function(x) {
+  x %>%
+    stri_trans_general("Latin-ASCII") %>%  
+    tolower() %>%                           
+    str_replace_all("[^a-z0-9 ]", "") %>%  
+    str_replace_all("\\s+", " ") %>%       
+    str_trim()                    
+}
+
+# Buscador de salario para un jugador
+buscar_salario <- function(nombre, equipo, umbral = 0.80) {
+  equipo_fbref <- unificar_equipo(equipo)
+  nombre_norm  <- norm_name(nombre)
+  
+  # Candidatos del mismo equipo en FBref
+  candidatos <- df_fbref %>% filter(equipo_clean == equipo_fbref)
+  
+  if (nrow(candidatos) == 0) {
+    return(tibble(salario_semanal = NA_real_,
+                  salario_anual   = NA_real_,
+                  match_name      = NA_character_,
+                  similitud       = NA_real_))
+  }
+  
+  # Similitud Jaro-Winkler con cada candidato
+  sims      <- 1 - stringdist(nombre_norm, norm_name(candidatos$Player),
+                              method = "jw")
+  idx_mejor <- which.max(sims)
+  sim_mejor <- sims[idx_mejor]
+  
+  # Aceptar match solo si supera el umbral
+  if (sim_mejor >= umbral) {
+    tibble(salario_semanal = candidatos$salario_semanal[idx_mejor],
+           salario_anual   = candidatos$salario_anual[idx_mejor],
+           match_name      = candidatos$Player[idx_mejor],
+           similitud       = sim_mejor)
+  } else {
+    tibble(salario_semanal = NA_real_,
+           salario_anual   = NA_real_,
+           match_name      = NA_character_,
+           similitud       = sim_mejor)
+  }
+}
+```
+
+## Aplicación del matching a ambos datasets
+
+Tenemos la función `buscar_salario()` que opera sobre un solo jugador. Para aplicarla a las 1.341 filas de `df_campo` y las 121 de `df_porteros`, definimos `hacer_matching()`, que recorre cada fila del dataframe y llama a `buscar_salario()` con su nombre y equipo.
+
+Internamente usamos `purrr::map2_dfr()`, que recibe dos vectores en paralelo (nombre y equipo) y aplica una función a cada par. El sufijo `_dfr` indica que devuelve los resultados combinados en un dataframe. Después, con `bind_cols()` pegamos al dataset original las cuatro columnas que devuelve `buscar_salario()`:
+
+-   `salario_semanal` y `salario_anual`: la información económica que queríamos recuperar.
+-   `match_name` y `similitud`: dos columnas que nos sirven para verificar que el matching ha funcionado bien. Una vez validado el merge, estas dos columnas auxiliares se descartan más adelante.
+
+```{r}
+hacer_matching <- function(df, umbral = 0.80) {
+  cat("  Matching", nrow(df), "jugadores...\n")
+  resultados <- purrr::map2_dfr(df$jugador, df$equip,
+                                ~ buscar_salario(.x, .y, umbral))
+  bind_cols(df, resultados)
+}
+
+df_campo    <- hacer_matching(df_campo,    umbral = 0.80)
+df_porteros <- hacer_matching(df_porteros, umbral = 0.80)
+```
+
+## Diagnóstico del matching
+
+Antes de seguir, conviene comprobar cómo ha ido el emparejamiento. Hacemos tres comprobaciones:
+
+**1. Cobertura general**
+
+**2. Matches dudosos** que conviene revisar uno a uno por si hay falsos positivos.
+
+**3. Jugadores sin salario**, lo cual nos sirve para entender si hay muchos casos recuperables y valorar añadir entradas manuales al diccionario de equipos.
+
+```{r}
+cat(sprintf("Campo    — con salario: %d / %d (%.0f%%)\n",
+            sum(!is.na(df_campo$salario_semanal)), nrow(df_campo),
+            mean(!is.na(df_campo$salario_semanal)) * 100))
+cat(sprintf("Porteros — con salario: %d / %d (%.0f%%)\n",
+            sum(!is.na(df_porteros$salario_semanal)), nrow(df_porteros),
+            mean(!is.na(df_porteros$salario_semanal)) * 100))
+
+cat("\n=== MATCHES DUDOSOS (similitud 0.80-0.2) ===\n")
+df_campo %>%
+  filter(!is.na(match_name), similitud >= 0.80, similitud < 0.92) %>%
+  select(jugador, equip, match_name, similitud) %>%
+  arrange(similitud) %>%
+  print(n = 30)
+
+cat("\n=== JUGADORES SIN SALARIO (primeros 20) ===\n")
+df_campo %>%
+  filter(is.na(salario_semanal)) %>%
+  select(jugador, equip, similitud) %>%
+  arrange(desc(similitud)) %>%
+  head(20) %>%
+  print(n = 20)
+```
+
+## Corrección de falsos positivos
+
+El diagnóstico anterior reveló tres casos en los que el matching emparejó a personas distintas porque sus nombres se parecían lo suficiente:
+
+-   **Emiliano Buendía** (Aston Villa) emparejado con **Emiliano Martínez**
+-   **Gabriel** (Arsenal) emparejado con **Gabriel Jesus**.
+
+Definimos los falsos positivos en una tabla y la función `limpiar_falsos_positivos()` recorre cada fila del dataset: si coinciden las tres claves (jugador, equipo y nombre del match incorrecto), pone a `NA` las cuatro columnas relacionadas con el salario.
+
+```{r}
+falsos_positivos <- tribble(
+  ~jugador,           ~equip,             ~match_incorrecto,
+  "Emiliano Buendía", "Aston Villa",      "Emiliano Martínez",
+  "Gabriel",          "Arsenal",          "Gabriel Jesus",
+  "Nico González",    "Manchester City",  "Nicolás González"
+)
+
+
+limpiar_falsos_positivos <- function(df, falsos) {
+  df %>%
+    rowwise() %>%
+    mutate(
+      es_falso = any(jugador    == falsos$jugador &
+                     equip      == falsos$equip &
+                     match_name == falsos$match_incorrecto,
+                     na.rm = TRUE),
+      across(c(salario_semanal, salario_anual, match_name, similitud),
+             ~ ifelse(es_falso, NA, .))
+    ) %>%
+    ungroup() %>%
+    select(-es_falso)
+}
+
+df_campo    <- limpiar_falsos_positivos(df_campo,    falsos_positivos)
+df_porteros <- limpiar_falsos_positivos(df_porteros, falsos_positivos)
+
+```
+
+## Imputación de salarios faltantes
+
+Ahora, imputamos los salarios de los jugadores que disponen de un valor faltante con esta estrategia:
+
+1.  **Mediana del equipo:** si el equipo tiene al menos 3 jugadores con salario conocido, usamos su mediana, ya que los jugadores del mismo equipo cobran en rangos parecidos, y la mediana evita que los grandes jugadores sesguen el valor.
+2.  **Mediana de la liga:** si el equipo tiene menos de 3 jugadores con salario conocido, recurrimos a la mediana de su liga.
+
+```{r}
+imputar_salarios <- function(df, min_jugadores_equipo = 3) {
+
+  # Medianas por equipo
+  medianas_equipo <- df %>%
+    filter(!is.na(salario_semanal)) %>%
+    group_by(equip) %>%
+    summarise(
+      mediana_sem_equipo = median(salario_semanal, na.rm = TRUE),
+      mediana_anu_equipo = median(salario_anual,   na.rm = TRUE),
+      n_equipo           = n()
+    )
+
+  # Medianas por liga (fallback)
+  medianas_liga <- df %>%
+    filter(!is.na(salario_semanal)) %>%
+    group_by(lliga) %>%
+    summarise(
+      mediana_sem_liga = median(salario_semanal, na.rm = TRUE),
+      mediana_anu_liga = median(salario_anual,   na.rm = TRUE)
+    )
+
+  # Aplicar imputación
+  df %>%
+    left_join(medianas_equipo, by = "equip") %>%
+    left_join(medianas_liga,   by = "lliga") %>%
+    mutate(
+      salario_semanal = case_when(
+        !is.na(salario_semanal)                                       ~ salario_semanal,
+        !is.na(mediana_sem_equipo) & n_equipo >= min_jugadores_equipo ~ mediana_sem_equipo,
+        TRUE                                                          ~ mediana_sem_liga
+      ),
+      salario_anual = case_when(
+        !is.na(salario_anual)                                         ~ salario_anual,
+        !is.na(mediana_anu_equipo) & n_equipo >= min_jugadores_equipo ~ mediana_anu_equipo,
+        TRUE                                                          ~ mediana_anu_liga
+      )
+    ) %>%
+    select(-mediana_sem_equipo, -mediana_anu_equipo, -n_equipo,
+           -mediana_sem_liga,   -mediana_anu_liga)
+}
+
+df_campo    <- imputar_salarios(df_campo)
+df_porteros <- imputar_salarios(df_porteros)
+```
+
+## Corrección de las columnas de porteros
+
+Al revisar `df_porteros` vemos que estas variables para los porteros estaban completamente vacías:
+
+-   `clean_sheets_p90`
+-   `xg_against_while_on_pitch_p90`
+-   `pass_accuracy`
+-   `long_ball_accuracy`
+
+Esto se debe a que en el bloque de eliminación de columnas duplicadas, descartamos las versiones con prefijo `Distribution_` y `Goalkeeping_`, asumiendo que las versiones `Passing_*` y `Defending_*` cubrían a todos los jugadores. Esto solo ocurre para los jugadores de campo.
+
+Volvemos a leer el CSV original solo para los porteros, recuperamos las columnas correctas y las unimos a `df_porteros` mediante un `left_join`, sustituyendo las columnas vacías.
+
+```{r}
+df_raw_porteros <- read_csv("fotmob_output/totes_les_lligues.csv",
+                            locale = locale(encoding = "UTF-8"),
+                            show_col_types = FALSE) %>%
+  mutate(
+    posicion = str_extract(`_posicio`, "(?<='fallback': ')[^']+"),
+    
+    # Columnas correctas para porteros
+    clean_sheets_gk        = `Goalkeeping_Clean sheets`,
+    pass_accuracy_gk       = `Distribution_Pass accuracy`,
+    long_ball_accuracy_gk  = `Distribution_Long ball accuracy`,
+    accurate_passes_gk     = `Distribution_Accurate passes`,
+    accurate_long_balls_gk = `Distribution_Accurate long balls`,
+    minutes_played         = `Stat_Minutes played`
+  ) %>%
+  filter(posicion == "Keeper", minutes_played >= 900) %>%
+  mutate(
+    accurate_passes_p90     = accurate_passes_gk     / (minutes_played / 90),
+    accurate_long_balls_p90 = accurate_long_balls_gk / (minutes_played / 90)
+  ) %>%
+  select(jugador = Jugador,
+         clean_sheets_total      = clean_sheets_gk,
+         pass_accuracy_real      = pass_accuracy_gk,
+         long_ball_accuracy_real = long_ball_accuracy_gk,
+         accurate_passes_p90,
+         accurate_long_balls_p90)
+
+df_porteros <- df_porteros %>%
+  select(-any_of(c("clean_sheets_p90", "xg_against_while_on_pitch_p90",
+                   "pass_accuracy", "long_ball_accuracy"))) %>%
+  left_join(df_raw_porteros, by = "jugador") %>%
+  rename(
+    pass_accuracy      = pass_accuracy_real,
+    long_ball_accuracy = long_ball_accuracy_real,
+    clean_sheets       = clean_sheets_total
+  )
+```
+
+## Imputación de variables numéricas
+
+Algunas variables tenían valores faltantes que conviene rellenar antes del clustering. Aplicamos dos estrategias distintas según el significado del faltante:
+
+**1. Ausencia de acción: Imputar con 0** Hay variables donde un NA significa el jugador no realiza esa acción. Por ejemplo, un central que nunca centra tendrá `successful_crosses_p90 = NA`, pero ese valor debería ser 0.
+
+**2. Faltantes reales: Imputar con mediana por posición** Para el resto de variables numéricas, los pocos NAs que quedan son auténticos valores faltantes. Los rellenamos con la mediana **dentro de cada posición**.
+
+Además eliminamos `penalty_goals_p90`, ya que presenta un 88% de faltantes e imputamos el pie dominante (NA → "Right") y la altura (NA → mediana), aunque estas dos últimas variables seguramente no las acabemos usando.
+
+Para los porteros, realizamos una imputación global por mediana.
+
+```{r}
+# Campo
+
+df_campo <- df_campo %>% select(-penalty_goals_p90)
+
+vars_imputar_cero_campo <- c(
+  "headed_shots_p90",
+  "successful_crosses_p90", "cross_accuracy",
+  "big_chances_created_p90",
+  "blocked_scoring_attempt_p90",
+  "possession_won_final_3rd_p90"
+)
+
+df_campo <- df_campo %>%
+  mutate(across(any_of(vars_imputar_cero_campo), ~ replace_na(., 0)))
+
+vars_numericas_campo <- df_campo %>%
+  select(where(is.numeric)) %>%
+  select(-market_value_eur, -salario_semanal, -salario_anual,
+         -similitud, -minutes_played) %>%
+  names()
+
+df_campo <- df_campo %>%
+  group_by(posicion) %>%
+  mutate(across(all_of(vars_numericas_campo),
+                ~ ifelse(is.na(.), median(., na.rm = TRUE), .))) %>%
+  ungroup()
+
+df_campo <- df_campo %>%
+  mutate(
+    pie       = ifelse(is.na(pie), "Right", pie),
+    altura_cm = ifelse(is.na(altura_cm), median(altura_cm, na.rm = TRUE), altura_cm)
+  )
+
+# Porteros
+
+vars_numericas_gk <- df_porteros %>%
+  select(where(is.numeric)) %>%
+  select(-market_value_eur, -salario_semanal, -salario_anual,
+         -similitud, -minutes_played) %>%
+  names()
+
+df_porteros <- df_porteros %>%
+  mutate(across(all_of(vars_numericas_gk),
+                ~ ifelse(is.na(.), median(., na.rm = TRUE), .)))
+
+df_porteros <- df_porteros %>%
+  mutate(
+    pie       = ifelse(is.na(pie), "Right", pie),
+    altura_cm = ifelse(is.na(altura_cm), median(altura_cm, na.rm = TRUE), altura_cm)
+  )
+```
+
+## Diagnóstico final
+
+Al terminar la limpieza, hacemos una verificación rápida para confirmar que ya no quedan valores faltantes en las variables que se usarán para el clustering, eliminamos las columnas auxiliares (`match_name`, `similitud`) y guardamos los dos datasets.
+
+```{r}
+
+cat("\n=== NAs FINALES df_campo ===\n")
+df_campo %>%
+  summarise(across(everything(), ~ sum(is.na(.)))) %>%
+  pivot_longer(everything(), names_to = "variable", values_to = "n_na") %>%
+  filter(n_na > 0) %>%
+  arrange(desc(n_na)) %>%
+  print(n = Inf)
+
+cat("\n=== NAs FINALES df_porteros ===\n")
+df_porteros %>%
+  summarise(across(everything(), ~ sum(is.na(.)))) %>%
+  pivot_longer(everything(), names_to = "variable", values_to = "n_na") %>%
+  filter(n_na > 0) %>%
+  arrange(desc(n_na)) %>%
+  print(n = Inf)
+
+
+df_campo    <- df_campo    %>% select(-match_name, -similitud)
+df_porteros <- df_porteros %>% select(-match_name, -similitud)
+
+
+write_csv(df_campo,    "df_campo_limpio.csv")
+write_csv(df_porteros, "df_porteros_limpio.csv")
+
+cat("   - df_campo_limpio.csv   (", nrow(df_campo), "jugadores)\n")
+cat("   - df_porteros_limpio.csv (", nrow(df_porteros), "jugadores)\n")
+```
+
+# Análisis
+
+## Carga de datos limpios
+
+Volvemos a cargar `df_campo_limpio.csv` para empezar la fase de clustering.
+
+Los porteros se analizarán por separado, ya que tienen variables específicas distintas que no son comparables con las de los jugadores de campo.
+
+```{r}
+library(tidyverse)
+
+df_campo <- read_csv("df_campo_limpio.csv", show_col_types = FALSE)
+
+cat("Total jugadores:", nrow(df_campo), "\n")
+cat("Total columnas:", ncol(df_campo), "\n")
+```
+
+## Selección de variables candidatas
+
+Como ya hemos imputado todos los valores faltantes en la fase de limpieza, la selección de variables se reduce a excluir las variables numéricas que no representan rendimiento futbolístico.
+
+```{r}
+vars_metadato <- c("market_value_eur", "salario_semanal", "salario_anual",
+                   "minutes_played", "edad", "altura_cm", "similitud")
+
+vars_validas <- df_campo %>%
+  select(where(is.numeric)) %>%
+  select(-any_of(vars_metadato)) %>%
+  names()
+
+cat("Total variables candidatas:", length(vars_validas), "\n")
+```
+
+## Selección de variables para el clustering
+
+Partimos de las 39 variables numéricas candidatas. Antes del clustering, conviene reducirlas eliminando redundancia.
+
+### Cálculo de la matriz de correlaciones
+
+Calculamos la correlación de Pearson entre todas las variables candidatas y la guardamos en CSV para poder inspeccionarla con detalle.
+
+```{r matriz-correlaciones}
+mat_cor <- df_campo %>%
+  select(all_of(vars_validas)) %>%
+  cor(use = "pairwise.complete.obs")
+
+write.csv(round(mat_cor, 2), "correlaciones.csv")
+```
+
+### Visualización del mapa de correlaciones
+
+Para detectar los grupos de variables redundantes, dibujamos un mapa de calor con la opción `order = "hclust"`, que agrupa visualmente las variables similares entre sí. Los bloques rojos intensos revelan grupos de variables que miden lo mismo.
+
+```{r heatmap-correlaciones, fig.width=10, fig.height=10}
+library(corrplot)
+
+corrplot(mat_cor,
+         method = "color",
+         type   = "upper",
+         order  = "hclust",
+         tl.col = "black",
+         tl.cex = 0.7,
+         tl.srt = 45,
+         diag   = FALSE)
+```
+
+### Identificación de pares redundantes
+
+Para confirmar numéricamente lo que se ve en el heatmap, listamos los pares con correlación absoluta superior a 0.65, considerados como indicadores de redundancia significativa.
+
+```{r}
+pares_redundantes <- which(abs(mat_cor) > 0.65 & abs(mat_cor) < 1, arr.ind = TRUE)
+
+pares_df <- tibble(
+  var1 = rownames(mat_cor)[pares_redundantes[, 1]],
+  var2 = colnames(mat_cor)[pares_redundantes[, 2]],
+  cor  = round(mat_cor[pares_redundantes], 3)
+) %>%
+  filter(var1 < var2) %>% 
+  arrange(desc(abs(cor)))
+
+print(pares_df)
+```
+
+El análisis revela varias familias en las que múltiples variables miden prácticamente lo mismo:
+
+-   **Familia ofensiva:** `goals`, `shots`, `shots_on_target`, `xg`, `xg_excl_penalty`, `xgot`, `touches_in_opposition_box`, `headed_shots`. Reflejan la capacidad de generar y finalizar ocasiones de gol.
+-   **Familia de creación:** `xa`, `chances_created`, `big_chances_created`, `successful_crosses`. Miden la generación de oportunidades.
+-   **Familia de pase y posesión:** `accurate_passes`, `touches`, `pass_accuracy`. Capturan el volumen y participación con balón.
+-   **Familia defensiva:** `defensive_actions`, `clearances`, `blocked_scoring_attempt`. Las acciones defensivas son una agregación de las demás variables.
+
+### Criterio de selección
+
+De cada familia detectada conservamos las siguientes variables representativas, escogidas por ser las métricas más informativas:
+
+**Goles →** `xg_p90`. Es la métrica avanzada que sintetiza tiros, posición desde la que se rematan y peligro real generado, y resume el resto de la familia ofensiva.
+
+**Creación →**`xa_p90` y `assists_p90`. Aunque correlacionan a 0.70, miden cosas distintas, ya que `xa_p90` representa la calidad esperada de las ocasiones generadas, mientras que `assists_p90` recoge el resultado tangible de esa creación. Mantener ambas nos permite distinguir entre creadores efectivos y creadores con compañeros poco eficientes en la finalización.
+
+**Pase y posesión →** `touches_p90`, `pass_accuracy` y `long_ball_accuracy`. La primera mide el volumen de participación con balón; y, las otras dos, la calidad de los pases.
+
+**Regate →** `dribbles_p90` (volumen de regates intentados) y `dribbles_success_rate` (porcentaje de éxito), que distinguen entre regateadores frecuentes y regateadores eficaces.
+
+**Defensa →** `tackles_p90`, `interceptions_p90`, `clearances_p90` y `recoveries_p90`. Aunque pertenecen a la misma familia, cada una capta un perfil defensivo diferente: tackles (defensa activa con presión), interceptaciones (lectura del juego), despejes (defensa de área) y recuperaciones (presión alta).
+
+**Duelos →**`aerials_won_p90`, `aerials_won_%` y `duels_won_%`. Aunque las dos últimas correlacionan a 0.70, una mide solo el juego aéreo y la otra el conjunto de duelos físicos en cualquier zona del campo, lo cual permite distinguir entre defensas dominantes en alto y jugadores fuertes en el cuerpo a cuerpo.
+
+### Conjunto final de 15 variables
+
+```{r}
+elegidas <- c(
+  "xg_p90",
+  "xa_p90", "assists_p90",
+  "touches_p90", "pass_accuracy", "long_ball_accuracy",
+  "dribbles_p90", "dribbles_success_rate",
+  "tackles_p90", "interceptions_p90", "clearances_p90", "recoveries_p90",
+  "aerials_won_p90", "aerials_won_%", "duels_won_%"
+)
+
+cat("Total variables seleccionadas:", length(elegidas), "\n")
+```
+
+### Estandarización de las variables
+
+Las 15 variables tienen escalas muy distintas: `xg_p90` va de 0 a 1, mientras que `pass_accuracy` va de 0 a 100 y `touches_p90` de 30 a 90. Si no las estandarizamos, las variables con mayor rango dominarían el cálculo de distancias.
+
+Aplicamos **Z-score**, de modo que, a cada valor se le resta la media de su columna y se divide por la desviación estándar.
+
+```{r}
+mat_A <- df_campo %>%
+  select(all_of(elegidas)) %>%
+  scale() %>%
+  as.data.frame()
+```
+
+## Clustering jerárquico aglomerativo con Ward
+
+Aplicamos clustering jerárquico aglomerativo con el método de Ward. Este método no requiere fijar el número de clusters, construyendo el dendrograma que luego cortamos a la altura que más sentido tenga.
+
+El método de Ward fusiona en cada paso los dos grupos cuya unión produce el menor incremento de varianza intra-cluster.
+
+### Cálculo del dendrograma
+
+Primero calculamos la matriz de distancias euclídeas entre todos los jugadores, y aplicamos `hclust()` con `method = "ward.D2"`.
+
+```{r}
+
+dist_A <- dist(mat_A, method = "euclidean")
+hc_A <- hclust(dist_A, method = "ward.D2")
+```
+
+### Visualización del dendrograma
+
+```{r dendrograma, fig.width=12, fig.height=6}
+plot(hc_A,
+     labels = FALSE,
+     hang   = -1,
+     main   = "Dendrograma — Clustering jerárquico (Ward)",
+     xlab   = "Jugadores",
+     ylab   = "Distancia (varianza acumulada)")
+```
+
+### Elección del número de clusters
+
+Para decidir el número óptimo de clusters combinamos dos métricas estándar:
+
+-   **Silhouette:** mide qué tan bien separados están los clusters. Cuanto más alto, mejor.
+-   **Variabilidad intra-cluster (WSS):** mide la compacidad de los grupos.
+
+El k óptimo es el que combina un valor alto de silhouette con un codo claro en la curva de WSS, y que además tenga sentido interpretable futbolísticamente.
+
+```{r koptJER, fig.width=8, fig.height=3.5}
+library(factoextra)
+library(gridExtra)
+
+
+midist <- dist(mat_A, method = "euclidean")
+
+p1 <- fviz_nbclust(x = mat_A, FUNcluster = hcut, method = "silhouette",
+                   hc_method = "ward.D2", k.max = 10, verbose = FALSE,
+                   diss = midist) +
+  labs(title = "Silhouette por k")
+
+p2 <- fviz_nbclust(x = mat_A, FUNcluster = hcut, method = "wss",
+                   hc_method = "ward.D2", k.max = 10, verbose = FALSE,
+                   diss = midist) +
+  labs(title = "WSS (variabilidad intra-cluster) por k")
+
+grid.arrange(p1, p2, nrow = 1)
+```
+
+Tras analizar las dos métricas, optamos por **k = 4** clusters. Esta decisión se justifica con que el silhouette más alto se obtiene matemáticamente con k=2, pero esta segmentación no permite captar perfiles diferenciados. El siguiente mejor silhouette es en **k=4**, que coincide con el codo que se observa en la curva de WSS, ya que, a partir de k=5 la varianza intra-cluster apenas mejora.
+
+Además, cuatro grupos permiten capturar los grandes perfiles sin sobre-segmentar el dataset en categorías difíciles de interpretar. Aumentar a k=5 o k=6 produciría grupos con poca diferencia entre sí y no aportaría información adicional.
+
+### Asignación de clusters a los jugadores
+
+Con la decisión tomada, cortamos el dendrograma a la altura que produce 4 grupos. La función `cutree()` recorre el árbol y devuelve un vector de longitud 1.341 donde cada elemento indica a qué cluster pertenece el jugador correspondiente.
+
+Añadimos esa asignación como una nueva columna `cluster` en `df_campo`, y, tras ello, comprobamos cuántos jugadores cayeron en cada grupo.
+
+```{r}
+
+clusters_jerar <- cutree(hc_A, k = 4)
+
+df_campo <- df_campo %>%
+  mutate(cluster = clusters_jerar)
+
+cat("=== TAMAÑO DE LOS CLUSTERS ===\n")
+df_campo %>%
+  count(cluster) %>%
+  mutate(pct = round(n / sum(n) * 100, 1)) %>%
+  print()
+```
+
+### Perfiles medios de los clusters
+
+Para visualizar los perfiles de cada cluster, calculamos las medias de las variables dentro de cada uno y las representamos en un gráfico de líneas.
+
+```{r perfiles-grafico, fig.width=10, fig.height=5}
+
+mediasCluster <- aggregate(mat_A, by = list("cluster" = df_campo$cluster), mean)[,-1]
+rownames(mediasCluster) <- paste0("c", 1:4)
+
+colores <- rainbow(4)
+matplot(t(mediasCluster),
+        type = "l", col = colores,
+        ylab = "Z-score medio", xlab = "", lwd = 2,
+        lty = 1, main = "Perfil medio de los clusters", xaxt = "n")
+axis(side = 1, at = 1:ncol(mat_A), labels = colnames(mat_A), las = 2, cex.axis = 0.7)
+legend("topleft", paste0("Cluster ", 1:4), col = colores, lwd = 2, ncol = 2, bty = "n")
+abline(h = 0, lty = 2, col = "gray60")
+```
+
+### Interpretación del gráfico de perfiles
+
+El gráfico de líneas representa el perfil característico de cada cluster, mostrando para cada variable qué tan por encima o por debajo de la media global se sitúa el cluster (en unidades de desviación típica, al estar los datos estandarizados con Z-score). Cada línea conecta los valores medios de un cluster a lo largo de las 15 variables, permitiendo visualizar su "huella" estadística completa.
+
+La lectura confirma con claridad que los 4 clusters identifican perfiles futbolísticos diferenciados:
+
+El **cluster 2 (verde)** describe un perfil con valores claramente positivos en las variables defensivas y de duelo (`clearances_p90`, `aerials_won_p90`, `aerials_won_%`, `duels_won_%`) y valores negativos en las variables ofensivas (`xg_p90`, `assists_p90`, `touches_p90`). Esto muestra el perfil evidente de un **defensa central**: dominio del juego aéreo, despejes, lectura del juego y mínima aportación ofensiva.
+
+El **cluster 3 (azul)** muestra un perfil muy específico: parte de un valor muy alto en `xg_p90` y cae a valores muy negativos prácticamente en todo lo demás. Tiene `touches_p90` y `pass_accuracy` bajos, defensa nula y ningún destaque en regate o creación. Es el perfil de un**delantero centro puro**: jugadores cuya función es esperar el balón en el área rival y finalizar, sin participar apenas en la construcción del juego ni en la fase defensiva.
+
+El **cluster 4 (morado)** destaca con valores positivos en las tres dimensiones del ataque combinativo: `xg_p90`, `xa_p90` y `assists_p90`, y especialmente en `dribbles_p90`, con valores negativos en defensa y juego aéreo. Coincide con el perfil del **jugador creativo**: jugadores que aportan al ataque por todas las vías (goles, asistencias y regates), construyendo desde la zona ofensiva sin descender al trabajo defensivo. La diferencia con el cluster 3 es clara: los del cluster 3 son finalizadores estáticos, mientras que los del 4 son creadores de juego dinámicos que combinan finalización, creación y regate.
+
+El **cluster 1 (rojo)** presenta valores intermedios en general, con ligero predominio en `tackles_p90`, `interceptions_p90`, `recoveries_p90` y `pass_accuracy`. Su línea oscila cerca del cero sin grandes picos, lo que refleja un perfil equilibrado y poco especializado. Es el perfil del **mediocampista y lateral**: trabajo defensivo, precisión en pases cortos y construcción del juego, sin destacar especialmente en ataque ni en duelos aéreos.
+
+### Cruce con la posición nominal
+
+```{r}
+tab <- table(df_campo$cluster, df_campo$posicion)
+print(tab)
+
+tab_pct <- round(prop.table(tab, margin = 1) * 100, 1)
+print(tab_pct)
+```
+
+La **tabla cruzada cluster vs posición nominal** indica qué porcentaje de cada cluster está formado por atacantes, defensas o mediocampistas. Sirve para validar el clustering, ya que, si los grupos coinciden con posiciones reales, el algoritmo está captando perfiles con sentido
+
+Vemos que los 4 clusters obtenidos representan perfiles futbolísticos claros y bien diferenciados:
+
+-   **Cluster 1 (51%): Mediocampistas y laterales.** Es el grupo más numeroso porque agrupa los perfiles con más recorrido del centro del campo y los laterales, que suelen ser los jugadores que más abundan en una plantilla, y que estadísticamente se parecen mucho.
+
+-   **Cluster 2 (23%): Defensas centrales.** El 92% son defensas.
+
+-   **Cluster 3 (14%): Delantero centro** El 87% son atacantes.
+
+-   **Cluster 4 (13%): Creativos y mediapuntas.** Mezcla de atacantes (55%) y mediocampistas (43%).
+
+### Diagnóstico de calidad: gráfico de silhouette
+
+```{r grafico-silhouette, fig.width=9, fig.height=6}
+library(cluster)
+
+midist <- dist(mat_A)
+
+plot(silhouette(df_campo$cluster, midist),
+     col    = rainbow(4),
+     border = NA,
+     main   = "Silhouette — Clusters de jugadores de campo (Ward, k=4)")
+```
+
+El gráfico de silhouette mide la calidad de la asignación de cada jugador a su cluster. Cada barra horizontal representa un jugador, ordenadas dentro de su cluster de mayor a menor coeficiente: cuanto más larga la barra hacia la derecha, mejor encaja el jugador en su cluster, mientras que las barras hacia la izquierda (valores negativos) corresponden a jugadores que estarían mejor en otro cluster.
+
+**El coeficiente medio global es 0.15**, un valor moderado-bajo que refleja el heco de que, en el fútbol, no existen perfiles puramente separados, sino que las fronteras entre roles no son muy grandes y muchos de ellos estan solapados.
+
+A nivel individual, los 4 clusters presentan calidades muy distintas:
+
+El **cluster 2** es el mejor definido, con silhouette medio de **0.27**. La forma de la barra muestra un patrón homogéneo, ya que la mayoría de los defensas centrales tienen coeficientes entre 0.2 y 0.4, sin apenas valores negativos. Esto refleja que los defensas centrales son el perfil más identificable estadísticamente, ya que sus métricas los separan claramente del resto.
+
+El **cluster 3** obtiene el segundo mejor silhouette, **0.20**, también bastante homogéneo. Los atacantes presentan valores claros y consistentes, aunque con algunos casos con coeficientes bajos, lo cual es coherente con que los atacantes son un perfil bien diferenciado del resto.
+
+El **cluster 4** tiene silhouette medio de **0.15**, en línea con la media global. Esto sugiere que el cluster está bien diferenciado pero con cierto solapamiento con los atacantes y los mediocampistas, algo esperable dada la naturaleza híbrida de los mediapuntas y "10" modernos, que combinan funciones de creación y ataque.
+
+El **cluster 1** es el más débil, con silhouette medio de solo **0.09**. La forma de su barra revela el motivo: una proporción significativa de jugadores tiene coeficientes negativos, lo que indica que estarían mejor clasificados en otro cluster. Esto es coherente con lo que ya habíamos observado: el cluster 1 agrupa dos roles distintos (mediocentros y laterales) que comparten muchas características pero no son idénticos, y su gran tamaño (678 jugadores, 51% del dataset) refleja su heterogeneidad interna.
+
+Como conclusión, vemos que el clustering ha identificado **estructuras reales y futbolísticamente coherentes**, donde los perfiles más especializados (defensas centrales y atacantes) son los más separados, mientras que los perfiles polivalentes (mediocampistas, laterales y creativos) muestran solapamiento, lo cual concuerda con la realidad del juego moderno donde estas posiciones requieren versatilidad y tienen funciones más mezcladas.
+
+### Asignación de nombres a los clusters
+
+Para que los análisis posteriores sean legibles, asignamos a cada cluster un nombre descriptivo basado en la interpretación que hemos hecho de sus perfiles, y añadimos `cluster_nombre` con la etiqueta interpretable.
+
+```{r}
+df_campo <- df_campo %>%
+  mutate(cluster_nombre = case_when(
+    cluster == 1 ~ "Mediocampistas y laterales",
+    cluster == 2 ~ "Defensas centrales",
+    cluster == 3 ~ "Delanteros",
+    cluster == 4 ~ "Creativos / mediapuntas"
+  ))
+
+```
+
+## Análisis salarial por cluster
+
+Una vez agrupados los jugadores en sus perfiles, podemos cruzar esa información con el salario para responder a la pregunta de **¿qué tipos de jugadores cobran más, y cómo se distribuyen los salarios dentro de cada perfil?**
+
+### Salario típico por cluster
+
+Como primera aproximación, calculamos varios estadísticos de salario semanal dentro de cada cluster: mediana, media, cuartiles, mínimo y máximo.
+
+```{r}
+resumen_salario <- df_campo %>%
+  filter(!is.na(salario_semanal)) %>%
+  group_by(cluster_nombre) %>%
+  summarise(
+    n        = n(),
+    minimo   = min(salario_semanal),
+    Q1       = quantile(salario_semanal, 0.25),
+    mediana  = median(salario_semanal),
+    media    = round(mean(salario_semanal)),
+    Q3       = quantile(salario_semanal, 0.75),
+    maximo   = max(salario_semanal)
+  ) %>%
+  arrange(desc(mediana))
+
+print(resumen_salario)
+```
+
+### Visualización
+
+Dado que los salarios tienen una cola muy larga, usamos **escala logarítmica** en el eje vertical para que la comparación sea visualmente útil.
+
+```{r boxplot-salario, fig.width=9, fig.height=5}
+ggplot(df_campo %>% filter(!is.na(salario_semanal)),
+       aes(x = reorder(cluster_nombre, salario_semanal, FUN = median),
+           y = salario_semanal,
+           fill = cluster_nombre)) +
+  geom_boxplot(alpha = 0.7) +
+  scale_y_log10(labels = scales::comma) +
+  labs(title = "Distribución del salario semanal por cluster",
+       x = NULL,
+       y = "Salario semanal (€, escala logarítmica)") +
+  theme_minimal() +
+  theme(legend.position = "none",
+        axis.text.x = element_text(angle = 15, hjust = 1))
+```
+
+Existe una clara jerarquía salarial por perfil, ya que Los **creativos** son los mejor pagados (con una mediana de 58.462 € semanales), seguidos de **atacantes** (52.500 €), mientras que **defensas centrales** y **mediocampistas/laterales** cobran significativamente menos (40.000 € en ambos).
+
+La media es en todos los clusters un 50% superior a la mediana, lo que confirma la fuerte asimetría del mercado: dentro de cada perfil unos pocos jugadores top elevan el promedio. Por ello la mediana es el estadístico de referencia.
+
+Los rangos intercuartílicos se solapan considerablemente entre clusters. Esto indica que dentro de cada perfil hay gran dispersión salarial, lo que motiva el siguiente análisis: identificar **jugadores anómalos** (sobre o infrapagados) dentro de cada cluster.
+
+### Ajuste salarial por liga
+
+La Premier League paga sustancialmente más que las otras 4 ligas. Esto significa que parte de las diferencias salariales que hemos visto entre clusters podrían no deberse al perfil del jugador, sino a la mezcla de ligas dentro de cada cluster.
+
+Para ajustar este efecto, calculamos el **salario relativo** de cada jugador: su salario dividido entre la mediana salarial de su liga. Un valor de 1 significa "cobra exactamente la mediana de su liga", 2 significa "cobra el doble", y 0.5 "cobra la mitad".
+
+```{r}
+medianas_liga <- df_campo %>%
+  filter(!is.na(salario_semanal)) %>%
+  group_by(lliga) %>%
+  summarise(mediana_liga = median(salario_semanal))
+
+df_campo <- df_campo %>%
+  left_join(medianas_liga, by = "lliga") %>%
+  mutate(salario_relativo = salario_semanal / mediana_liga)
+```
+
+### Comparación bruto vs ajustado
+
+Recalculamos los estadísticos por cluster con el salario relativo y comparamos con el ranking que teníamos antes:
+
+```{r}
+resumen_relativo <- df_campo %>%
+  filter(!is.na(salario_relativo)) %>%
+  group_by(cluster_nombre) %>%
+  summarise(
+    n        = n(),
+    mediana_bruta    = round(median(salario_semanal)),
+    mediana_relativa = round(median(salario_relativo), 2)
+  ) %>%
+  arrange(desc(mediana_relativa))
+
+print(resumen_relativo)
+```
+
+### Visualización con boxplot ajustado
+
+```{r boxplot-relativo, fig.width=9, fig.height=5}
+ggplot(df_campo %>% filter(!is.na(salario_relativo)),
+       aes(x = reorder(cluster_nombre, salario_relativo, FUN = median),
+           y = salario_relativo,
+           fill = cluster_nombre)) +
+  geom_boxplot(alpha = 0.7) +
+  scale_y_log10() +
+  geom_hline(yintercept = 1, linetype = "dashed", color = "red") +
+  labs(title = "Salario relativo a la mediana de la liga, por cluster",
+       subtitle = "Línea roja = mediana de cada liga (valor 1)",
+       x = NULL,
+       y = "Salario / mediana de su liga (escala log)") +
+  theme_minimal() +
+  theme(legend.position = "none",
+        axis.text.x = element_text(angle = 15, hjust = 1))
+```
+
+### Conclusiones del ajuste por liga
+
+Tras ajustar los salarios por la mediana de cada liga, la jerarquía entre clusters se mantiene: Creativos (1.45) \> Atacantes (1.14) \> Defensas centrales (1.00) \> Mediocampistas y laterales (0.90). Esto demuestra que las diferencias salariales observadas no son un producto de las diferencias salariales entre ligas, sino que son atribuibles al perfil futbolístico del jugador.
+
+Los creativos destacan de modo que, un jugador de este perfil, cobra un 45% más que el jugador mediano de su liga. En el extremo opuesto, los mediocampistas y laterales son el único perfil con mediana relativa por debajo de 1 (0.90), lo que sugiere que el mercado los valora ligeramente por debajo del jugador medio.
+
+## Detección de jugadores sobre e infrapagados
+
+Una vez agrupados los jugadores en sus 4 perfiles, queremos identificar dentro de cada cluster a aquellos cuyos salarios se desvían de manera anómala respecto al rendimiento que aportan: **sobrepagados** (alto salario, bajo rendimiento) e **infrapagados** (bajo salario, alto rendimiento).
+
+Exploramos dos enfoques metodológicos. El primero, basado en el rango intercuartílico (IQR) aplicado a una métrica de eficiencia, presenta problemas que motivan la adopción del segundo, basado en percentiles cruzados.
+
+### Primer enfoque: rango intercuartílico (IQR) sobre eficiencia
+
+Construimos una métrica de **eficiencia** que combina rendimiento y salario en un único valor, normalizada por cluster para que los jugadores de distintos perfiles sean comparables:
+
+$$
+\text{eficiencia} = \frac{\text{rating} \,/\, \text{mediana rating del cluster}}{\text{salario} \,/\, \text{mediana salario del cluster}}
+$$
+
+Una eficiencia mayor que 1 indica que el jugador rinde más de lo que cobra respecto al jugador típico de su cluster; menor que 1, lo contrario.
+
+Sobre esta métrica aplicamos la regla clásica del IQR: se consideran outliers los valores fuera del rango `[Q1 − 1.5·IQR, Q3 + 1.5·IQR]`. Es el criterio estándar del boxplot estadístico.
+
+```{r eficiencia-iqr-15}
+df_outliers_iqr <- df_campo %>%
+  filter(!is.na(salario_semanal), !is.na(rating)) %>%
+  group_by(cluster_nombre) %>%
+  mutate(
+    mediana_rating  = median(rating, na.rm = TRUE),
+    mediana_salario = median(salario_semanal, na.rm = TRUE),
+    eficiencia      = (rating / mediana_rating) /
+                      (salario_semanal / mediana_salario),
+    Q1    = quantile(eficiencia, 0.25),
+    Q3    = quantile(eficiencia, 0.75),
+    IQR_v = Q3 - Q1,
+    estado_iqr = case_when(
+      eficiencia > Q3 + 1.5 * IQR_v ~ "Infrapagado",
+      eficiencia < Q1 - 1.5 * IQR_v ~ "Sobrepagado",
+      TRUE                          ~ "Normal"
+    )
+  ) %>%
+  ungroup()
+
+df_outliers_iqr %>%
+  count(cluster_nombre, estado_iqr) %>%
+  pivot_wider(names_from = estado_iqr, values_from = n, values_fill = 0)
+```
+
+```{r boxplot-iqr-15, fig.width=9, fig.height=5}
+ggplot(df_outliers_iqr,
+       aes(x = cluster_nombre, y = eficiencia, fill = cluster_nombre)) +
+  geom_boxplot(alpha = 0.7, outlier.color = "red", outlier.size = 2) +
+  geom_hline(yintercept = 1, linetype = "dashed", color = "gray40") +
+  scale_y_log10() +
+  labs(title = "Eficiencia (rendimiento / salario) por cluster",
+       subtitle = "Línea discontinua = eficiencia 1 · Puntos rojos = outliers (IQR×1.5)",
+       x = NULL, y = "Eficiencia (escala logarítmica)") +
+  theme_minimal() +
+  theme(legend.position = "none",
+        axis.text.x = element_text(angle = 15, hjust = 1))
+```
+
+Sin embargo, descartamos este enfoque porque el método detecta **únicamente infrapagados, ningún sobrepagado**, a causa de la **asimetría de la distribución salarial**.
+
+La métrica de eficiencia hereda esa asimetría procedente de que el salario tiene una cola muy larga hacia arriba (unos pocos jugadores top cobran mucho más que la mediana), y, por tanto, la eficiencia tiene cola larga hacia arriba (los jugadores con salario muy bajo respecto a su rendimiento generan eficiencias extremadamente altas). En cambio, el otro extremo, jugadores con salario muy alto respecto a su rendimiento, queda comprimido cerca de cero y nunca llega a salir del bigote inferior del boxplot. El resultado es que el IQR detecta bien los **infrapagos** pero no los **sobrepagados**.
+
+### Segundo enfoque: percentiles cruzados
+
+Por ello adoptamos como criterio definitivo el método de **percentiles cruzados**. En lugar de combinar rendimiento y salario en una sola métrica, calculamos sus percentiles por separado dentro de cada cluster y cruzamos ambas dimensiones para identificar las cuatro situaciones de interés. Es un método robusto, que no se ve afectado por la asimetría de la distribución salarial.
+
+| Salario      | Rendimiento  | Categoría                    |
+|:-------------|:-------------|:-----------------------------|
+| Alto (\>P70) | Alto (\>P70) | Titular (bien pagado, alto)  |
+| Alto (\>P70) | Bajo (\<P30) | **Sobrepagado**              |
+| Bajo (\<P30) | Alto (\>P70) | **Infrapagado**              |
+| Bajo (\<P30) | Bajo (\<P30) | Suplente (bien pagado, bajo) |
+| Resto        | Resto        | Normal                       |
+
+Se eligieron los percentiles 70 y 30 para asegurar una potencia de detección suficiente, ya que, con la muestra disponible, criterios más estrictos producirían un número de outliers demasiado bajo para los análisis posteriores.
+
+```{r}
+df_outliers <- df_campo %>%
+  filter(!is.na(salario_relativo), !is.na(rating)) %>%
+  group_by(cluster_nombre) %>%
+  mutate(
+    pct_salario = percent_rank(salario_relativo),
+    pct_rating  = percent_rank(rating),
+    estado = case_when(
+  pct_salario > 0.70 & pct_rating < 0.30 ~ "Sobrepagado",
+  pct_salario < 0.30 & pct_rating > 0.70 ~ "Infrapagado",
+  TRUE                                    ~ "Normal"
+)
+  ) %>%
+  ungroup()
+
+# Conteo por cluster y estado
+df_outliers %>%
+  count(cluster_nombre, estado) %>%
+  pivot_wider(names_from = estado, values_from = n, values_fill = 0) %>%
+  print()
+```
+
+Ahora, obtenemos tres categorías:
+
+Detectamos un total de **64 jugadores infrapagados** y **53 sobrepagados**. Las anomalías se concentran sobre todo en **defensas centrales** y **mediocampistas y laterales**, los dos clusters más numerosos, donde el mercado parece menos eficiente. En cambio, **atacantes** y **creativos** muestran muy pocas anomalías.
+
+Los **normales** son todos aquellos jugadores con un salario acorde a su rendimiento.
+
+### Análisis de los jugadores infrapagados
+
+Vamos a inspeccionar individualmente los 64 jugadores infrapagados para entender quiénes son y, sobre todo, comprobar si son **jóvenes promesas** con contratos firmados antes de su explosión deportiva.
+
+Mostramos sus principales características: edad, equipo, cluster, rating y salario semanal.
+
+```{r}
+infrapagados <- df_outliers %>%
+  filter(estado == "Infrapagado") %>%
+  select(jugador, equip, lliga, cluster_nombre,
+         edad, rating, salario_semanal, salario_relativo) %>%
+  arrange(cluster_nombre, edad)
+
+print(infrapagados, n = Inf)
+```
+
+### ¿Son los infrapagados más jóvenes?
+
+```{r}
+df_outliers %>%
+  group_by(estado) %>%
+  summarise(
+    n         = n(),
+    edad_min  = min(edad),
+    edad_q1   = quantile(edad, 0.25),
+    edad_med  = median(edad),
+    edad_max  = max(edad)
+  ) %>%
+  arrange(edad_med)
+```
+
+```{r boxplot-edad, fig.width=8, fig.height=5}
+ggplot(df_outliers, aes(x = estado, y = edad, fill = estado)) +
+  geom_boxplot(alpha = 0.7) +
+  labs(title = "Distribución de edad por categoría salarial",
+       x = NULL, y = "Edad (años)") +
+  theme_minimal() +
+  theme(legend.position = "none",
+        axis.text.x = element_text(angle = 15, hjust = 1))
+```
+
+### Conclusiones del análisis de edad
+
+El análisis confirma con claridad la hipótesis de partida: **los jugadores infrapagados son sistemáticamente más jóvenes que los del resto de categorías**. La mediana de edad de los infrapagados (24 años) es la más baja del dataset, y va aumentando progresivamente hasta los sobrepagados (28 años), con una diferencia de 4 años entre ambos extremos.
+
+Por lo tanto, podemos determinar que:
+
+-   Los **infrapagados (24 años)** son jóvenes con un rendimiento alto pero que todavía cobran según el contrato firmado en sus inicios, antes de su consolidación deportiva.
+-   Los **sobrepagados (28 años)** son jugadores en la fase final de su carrera que renovaron tras una buena temporada o por su nombre, y cuyo rendimiento actual ya no justifica el contrato.
+
+Casos concretos refuerzan esta lectura: entre los infrapagados encontramos a **canteranos y jóvenes promesas** (Ibrahim Maza, Valentín Barco, Jacobo Ramón, Ismaëlo Ganiou, todos con 20-21 años) y a **goleadores emergentes en clubes modestos** (Igor Thiago en Brentford, Tim Lemperle en Hoffenheim, Lassine Sinayoko en Auxerre).
+
+### Análisis de los jugadores sobrepagados
+
+Frente a los infrapagados (jóvenes promesas), esperamos que los **sobrepagados** sean veteranos en final de carrera con contratos firmados en su mejor momento. Listamos los 53 sobrepagados con su edad, equipo, cluster, rating y salario.
+
+```{r}
+sobrepagados <- df_outliers %>%
+  filter(estado == "Sobrepagado") %>%
+  select(jugador, equip, lliga, cluster_nombre,
+         edad, rating, salario_semanal, salario_relativo) %>%
+  arrange(cluster_nombre, desc(salario_semanal))
+
+print(sobrepagados, n = Inf)
+```
+
+Los 53 jugadores sobrepagados se dividen en dos perfiles diferenciados:
+
+**1. Veteranos en final de carrera (mayoría).** Son jugadores con contratos firmados en su mejor momento que ya no rinden a la altura. Encabezan la lista nombres como **Duván Zapata (35 años, Torino), Dani Parejo (37, Villarreal), Alexis Sánchez (37, Sevilla), Tyrone Mings (33, Aston Villa)** o **Andrew Robertson (32, Liverpool)**. Son contratos rentables en su día pero descompensados en la actualidad.
+
+**2. Promesas con contratos optimistas (minoría).** Jugadores muy jóvenes con sueldos altos firmados como apuesta de proyección, todavía sin consolidar el rendimiento. Casos como Jorrel Hato (20, Chelsea, 120.000€/sem)\*\* o **Leny Yoro (20, Manchester United, 115.000€/sem)** ilustran este situación: clubes top que apuestan económicamente por jóvenes promesas.
+
+### Top 10 mejores chollos del mercado
+
+Identificamos los infrapagados más interesantes: aquellos con la **mejor relación rating/salario** dentro de su cluster. Son los jugadores que están aportando un rendimiento muy alto a un coste muy bajo.
+
+Para construir el ranking, calculamos un **índice de eficiencia** que combina dos factores: cuanto más alto el rating relativo a su cluster y más bajo el salario relativo a su cluster, mejor chollo es. La fórmula es simple: `pct_rating - pct_salario`. Un valor cercano a 1 indica que el jugador está en lo más alto de rendimiento y en lo más bajo de salario simultáneamente.
+
+```{r}
+top_chollos <- df_outliers %>%
+  filter(estado == "Infrapagado") %>%
+  mutate(eficiencia = round(pct_rating - pct_salario, 2)) %>%
+  arrange(desc(eficiencia)) %>%
+  select(jugador, equip, lliga, cluster_nombre,
+         edad, rating, salario_semanal, eficiencia) %>%
+  head(10)
+
+print(top_chollos)
+```
+
+El ranking confirma con fuerza la hipótesis principal del análisis. Los 10 jugadores destacados tienen una edad media de **23 años**, todos por debajo de 26, lo que reafirma que los infrapagados son sistemáticamente jóvenes promesas con contratos firmados antes de su explosión deportiva.
+
+Dos patrones llamativos emergen del listado:
+
+-   **Predominio de defensas centrales jóvenes (4 de 10).** El mercado de centrales jóvenes parece especialmente ineficiente, con perlas accesibles a precios muy bajos.
+-   **Concentración en clubes modestos.** Como, Cagliari, Mainz, Lens, Brentford, Bournemouth y Brighton aparecen repetidamente, mientras que ningún jugador del top 10 milita en los gigantes europeos. Esto refleja la dinámica de mercado: los grandes clubes fichan a estos talentos cuando ya han mostrado su nivel, momento en el que sus salarios se ajustan al alza y dejan de ser chollos.
+
+### Boxplot múltiple por cluster: rendimiento y salario
+
+Para cada cluster, dibujamos dos boxplots lado a lado: uno con la distribución del rendimiento (rating) y otro con la del salario semanal. Esta visualización permite comparar de un vistazo qué tipos de perfil concentran los mayores rendimientos y salarios.
+
+```{r boxplot-rendimiento-salario, fig.width=11, fig.height=5}
+library(patchwork)
+
+# Boxplot 1 - Rendimiento (rating)
+p1 <- ggplot(df_campo, aes(x = cluster_nombre, y = rating, fill = cluster_nombre)) +
+  geom_boxplot(alpha = 0.8) +
+  labs(title = "Rendimiento por cluster",
+       x = NULL, y = "Rating") +
+  theme_minimal() +
+  theme(legend.position = "none",
+        axis.text.x = element_text(angle = 30, hjust = 1))
+
+# Boxplot 2 - Salario semanal (escala log)
+p2 <- ggplot(df_campo %>% filter(!is.na(salario_semanal)),
+             aes(x = cluster_nombre, y = salario_semanal, fill = cluster_nombre)) +
+  geom_boxplot(alpha = 0.8) +
+  scale_y_log10(labels = scales::comma) +
+  labs(title = "Salario semanal por cluster",
+       x = NULL, y = "Salario semanal (€, escala log)") +
+  theme_minimal() +
+  theme(legend.position = "none",
+        axis.text.x = element_text(angle = 30, hjust = 1))
+
+p1 + p2
+```
+
+**En cuanto al rendimiento**, los creativos/mediapuntas presentan la mediana más alta, seguidos por defensas centrales y mediocampistas, y, sorprendentemente, los atacantes en último lugar.
+
+**En cuanto al salario**, los creativos lideran también la jerarquía económica, seguidos por los atacantes, y, en posiciones similares, defensas centrales y mediocampistas.
+
+La conclusión más relevante es que **los creativos son el único perfil que lidera en ambas dimensiones simultáneamente**: rinden más y cobran más, lo que confirma que el mercado los valora con coherencia respecto a su aportación.
+
+En el otro extremo, los **atacantes** son el caso más singular: ocupan el segundo puesto en salario pero el último en rating. Esto sugiere que el mercado retribuye al atacante **por encima de lo que su rating sugiere**, lo cual tiene sentido futbolístico: una métrica como el rating no captura plenamente el valor real del gol, que es la acción más decisiva del juego, mientras que el mercado sí lo valora.
+
+Los **defensas centrales y mediocampistas** se sitúan en posiciones intermedias en rendimiento y en la parte baja del salario, reflejando su rol estructural en el mercado, ya que se trata de perfiles esenciales pero más abundantes y por tanto menos costosos.
+
+### Posición ideal: clusters esperables vs fuera de posición
+
+Para cada cluster identificamos las **posiciones esperables**: aquellas que representan al menos un 20% del cluster. Después, para cada jugador, comprobamos si su posición real es esperable en su cluster. Si no lo es, marcamos al jugador como "fuera de posición" y le buscamos los clusters donde sí encajaría según su posición real.
+
+```{r}
+UMBRAL <- 20
+
+posiciones_esperables <- df_campo %>%
+  group_by(cluster_nombre, posicion) %>%
+  summarise(n = n(), .groups = "drop_last") %>%
+  mutate(pct = round(n / sum(n) * 100, 1)) %>%
+  filter(pct >= UMBRAL) %>%
+  ungroup() %>%
+  select(cluster_nombre, posicion_esperable = posicion, pct_en_cluster = pct)
+
+print(posiciones_esperables)
+```
+
+```{r}
+df_campo <- df_campo %>%
+  rowwise() %>%
+  mutate(
+    encaja = posicion %in% posiciones_esperables$posicion_esperable[
+      posiciones_esperables$cluster_nombre == cluster_nombre
+    ]
+  ) %>%
+  ungroup() %>%
+  mutate(estado_posicion = ifelse(encaja, "Encajado", "Fuera de posición"))
+
+df_campo %>%
+  count(cluster_nombre, estado_posicion) %>%
+  pivot_wider(names_from = estado_posicion, values_from = n, values_fill = 0)
+```
+
+La tabla anterior solo dice cuántos jugadores están fuera de posición, pero no muestra el tipo de desajuste. Para verlo claramente, cruzamos cluster con posición real, marcando solo las celdas que corresponden a "fuera de posición":
+
+```{r}
+df_campo %>%
+  filter(estado_posicion == "Fuera de posición") %>%
+  count(cluster_nombre, posicion) %>%
+  pivot_wider(names_from = posicion, values_from = n, values_fill = 0) %>%
+  print()
+```
+
+```{r}
+
+# Para los jugadores fuera de posición, identificamos en qué clusters su posición real es esperable
+
+clusters_naturales <- posiciones_esperables %>%
+  group_by(posicion_esperable) %>%
+  summarise(clusters_naturales = paste(cluster_nombre, collapse = " / "),
+            .groups = "drop")
+
+df_fuera <- df_campo %>%
+  filter(estado_posicion == "Fuera de posición") %>%
+  left_join(clusters_naturales, by = c("posicion" = "posicion_esperable")) %>%
+  select(jugador, equip, posicion, cluster_nombre,
+         clusters_naturales, edad, rating, salario_semanal) %>%
+  arrange(cluster_nombre, posicion)
+
+print(df_fuera, n = Inf)
+```
+
+### Conclusiones del análisis de posición ideal
+
+De los 1.341 jugadores, 105 (8%) muestran un perfil estadístico que **no encaja con su posición normal**. Es decir, en sus métricas se parecen más a otro tipo de jugador del que oficialmente se les considera. Encontramos cinco patrones diferenciados:
+
+-   **53 atacantes con perfil de mediocampista/lateral.** Es el grupo más numeroso. Son atacantes que en realidad funcionan como extremos trabajadores o delanteros que combinan más que finalizan. Casos representativos: Antoine Griezmann (Atlético), Vitinha (Genoa), Buendía (Aston Villa), Kolo Muani (Tottenham).
+
+-   **24 mediocampistas con perfil de defensa central.** Pivotes y mediocentros defensivos puros cuyas estadísticas se parecen a las de un central. Ejemplos: Martín Zubimendi (Real Sociedad), Casadei (Torino), Jobe Bellingham (Dortmund).
+
+-   **16 mediocampistas con perfil de atacante.** Mediapuntas y segundos delanteros catalogados como mediocentros pero que rinden como atacantes. Destaca **Adrien Rabiot (Milan)** o Karim Adeyemi (Dortmund).
+
+-   **9 defensas con perfil de atacante.** Casos llamativos como **Levi Colwill (Chelsea)** o Yukinari Sugawara.
+
+-   **3 defensas con perfil de creativo.** La rareza estadística más extrema. Solo aparecen tres jugadores: **Konrad Laimer (Bayern), Nuno Mendes (PSG) y Oso (Sevilla)**. Son centrales o laterales con perfil de mediapunta.
+
+Estos casos son interesantes desde el punto de vista deportivo porque revelan que **la posición normal de un jugador no siempre refleja su función real en el campo**, lo cual puede ayudar a un entrenador a utilizar a ese futbolista en otro rol distinto.
+
+### Top jugadores más fuera de posición
+
+Para identificar los casos más extremos, calculamos para cada jugador "fuera de posición" dos distancias:
+
+1.  **Distancia al centroide de su cluster actual:** qué tan lejos está del perfil promedio del cluster donde el algoritmo lo ha colocado.
+2.  **Distancia al centroide del cluster donde le correspondería por su posición nominal:** qué tan lejos está del perfil "esperable" para alguien de su posición.
+
+El **score de atipicidad** es la diferencia: `distancia_al_cluster_esperado − distancia_al_cluster_actual`. Cuanto más positivo, más "fuera de posición" está: significa que el jugador está mucho más cerca del perfil del cluster donde ha caído que del perfil que le tocaría por su posición.
+
+Para cada jugador fuera de posición, además, mostramos cuál es el **cluster donde sí encajaría** según su posición real.
+
+```{r}
+# Calculamos los centroides de cada cluster en el espacio escalado
+centroides <- mat_A %>%
+  mutate(cluster_nombre = df_campo$cluster_nombre) %>%
+  group_by(cluster_nombre) %>%
+  summarise(across(everything(), mean), .groups = "drop")
+
+# Función para calcular distancia euclídea entre un jugador y un centroide
+distancia_a_centroide <- function(fila_jugador, fila_centroide) {
+  sqrt(sum((fila_jugador - fila_centroide)^2))
+}
+
+# Para cada jugador fuera de posición, calculamos las dos distancias
+df_fuera_ranking <- df_campo %>%
+  mutate(idx = row_number()) %>%
+  filter(estado_posicion == "Fuera de posición") %>%
+  rowwise() %>%
+  mutate(
+    # Cluster esperado según su posición nominal
+    cluster_esperado = posiciones_esperables %>%
+      filter(posicion_esperable == posicion) %>%
+      slice(1) %>%
+      pull(cluster_nombre),
+    
+    # Distancia al centroide de su cluster actual
+    dist_actual = distancia_a_centroide(
+      as.numeric(mat_A[idx, ]),
+      as.numeric(centroides[centroides$cluster_nombre == cluster_nombre, -1])
+    ),
+    
+    # Distancia al centroide del cluster donde sí encajaría
+    dist_esperada = distancia_a_centroide(
+      as.numeric(mat_A[idx, ]),
+      as.numeric(centroides[centroides$cluster_nombre == cluster_esperado, -1])
+    ),
+    
+    score_atipico = round(dist_esperada - dist_actual, 2)
+  ) %>%
+  ungroup() %>%
+  arrange(desc(score_atipico)) %>%
+  select(jugador, equip, lliga, posicion,
+         cluster_nombre, cluster_esperado,
+         edad, rating, salario_semanal, score_atipico)
+
+print(df_fuera_ranking, n = 15)
+```
+
+El patrón dominante es claro: **14 de los 15 casos son mediocampistas catalogados como tales pero que rinden estadísticamente como defensas centrales**. Son pivotes posicionales cuyo perfil de juego es indistinguible del de un central clásico.
+
+El único caso destacado fuera de este patrón es **Nuno Mendes (PSG, 209.000€/sem)**: lateral izquierdo cuyo perfil estadístico encaja en el cluster de Creativos/mediapuntas.
+
+### Matriz de correlaciones — porteros
+
+Calculamos la matriz de correlaciones entre todas las variables numéricas de `df_porteros` (excluyendo metadato como salario, edad, valor de mercado y minutos jugados), para identificar redundancias antes del clustering.
+
+```{r}
+library(corrplot)
+
+vars_metadato_gk <- c("market_value_eur", "salario_semanal", "salario_anual",
+                      "minutes_played", "edad", "altura_cm", "similitud")
+
+vars_porteros <- df_porteros %>%
+  select(where(is.numeric)) %>%
+  select(-any_of(vars_metadato_gk)) %>%
+  names()
+
+cat("Variables candidatas:", length(vars_porteros), "\n")
+cat(paste(vars_porteros, collapse = ", "), "\n\n")
+
+mat_cor_gk <- df_porteros %>%
+  select(all_of(vars_porteros)) %>%
+  cor(use = "pairwise.complete.obs")
+
+corrplot(mat_cor_gk,
+         method = "color",
+         type   = "upper",
+         order  = "hclust",
+         tl.col = "black",
+         tl.cex = 0.8,
+         tl.srt = 45,
+         diag   = FALSE)
+```
+
+### Pares más correlacionados — porteros
+
+```{r}
+pares_gk <- which(abs(mat_cor_gk) > 0.6 & abs(mat_cor_gk) < 1, arr.ind = TRUE)
+
+if (nrow(pares_gk) > 0) {
+  pares_df_gk <- tibble(
+    var1 = rownames(mat_cor_gk)[pares_gk[, 1]],
+    var2 = colnames(mat_cor_gk)[pares_gk[, 2]],
+    cor  = round(mat_cor_gk[pares_gk], 3)
+  ) %>%
+    filter(var1 < var2) %>%
+    arrange(desc(abs(cor)))
+  print(pares_df_gk)
+} else {
+  cat("Ningún par con |r| > 0.6\n")
+}
+```
+
+### Selección final de variables
+
+```{r seleccion-final-porteros}
+elegidas_gk <- c(
+  # Eficacia 
+  "save_percentage", "goals_prevented_p90", "penalty_save_%",
+  # Juego con los pies 
+  "pass_accuracy", "long_ball_accuracy",
+  # Salidas
+  "high_claims_p90", "acted_as_sweeper_p90",
+  # Errores 
+  "error_led_to_goal_p90"
+)
+
+cat("Total variables seleccionadas:", length(elegidas_gk), "\n")
+```
+
+### Estandarización y clustering jerárquico
+
+Aplicamos la misma metodología que con los jugadores de campo: estandarización Z-score de las 8 variables y clustering jerárquico aglomerativo con el método de Ward, que minimiza el incremento de varianza intra-cluster en cada fusión.
+
+```{r}
+# Escalado Z-score
+mat_gk <- df_porteros %>%
+  select(all_of(elegidas_gk)) %>%
+  scale() %>%
+  as.data.frame()
+
+# Distancias euclídeas y clustering jerárquico (Ward)
+dist_gk <- dist(mat_gk, method = "euclidean")
+hc_gk   <- hclust(dist_gk, method = "ward.D2")
+
+# Dendrograma
+plot(hc_gk,
+     labels = FALSE,
+     hang   = -1,
+     main   = "Dendrograma — Porteros (Ward)",
+     xlab   = "Porteros",
+     ylab   = "Distancia (varianza acumulada)")
+```
+
+### Decisión del k para porteros
+
+```{r koptJER, fig.width=8, fig.height=3.5}
+
+midist <- dist(mat_gk, method = "euclidean")
+
+p1 <- fviz_nbclust(x = mat_gk, FUNcluster = hcut, method = "silhouette",
+                   hc_method = "ward.D2", k.max = 10, verbose = FALSE,
+                   diss = midist) +
+  labs(title = "Silhouette por k")
+
+p2 <- fviz_nbclust(x = mat_gk, FUNcluster = hcut, method = "wss",
+                   hc_method = "ward.D2", k.max = 10, verbose = FALSE,
+                   diss = midist) +
+  labs(title = "WSS (variabilidad intra-cluster) por k")
+
+grid.arrange(p1, p2, nrow = 1)
+```
+
+### Asignación de clusters a los porteros
+
+Cortamos el dendrograma a k=3 y añadimos la etiqueta de cluster a cada portero.
+
+```{r}
+clusters_gk <- cutree(hc_gk, k = 3)
+
+df_porteros <- df_porteros %>%
+  mutate(cluster = clusters_gk)
+
+# Tamaños de los clusters
+df_porteros %>%
+  count(cluster) %>%
+  mutate(pct = round(n / sum(n) * 100, 1)) %>%
+  print()
+```
+
+### Perfiles medios de los clusters de porteros
+
+```{r perfiles-grafico, fig.width=10, fig.height=5}
+
+mediasCluster <- aggregate(mat_gk, by = list("cluster" = df_porteros$cluster), mean)[,-1]
+rownames(mediasCluster) <- paste0("c", 1:3)
+
+colores <- rainbow(4)
+matplot(t(mediasCluster),
+        type = "l", col = colores,
+        ylab = "Z-score medio", xlab = "", lwd = 2,
+        lty = 1, main = "Perfil medio de los clusters", xaxt = "n")
+axis(side = 1, at = 1:ncol(mat_gk), labels = colnames(mat_gk), las = 2, cex.axis = 0.7)
+legend("topleft", paste0("Cluster ", 1:3), col = colores, lwd = 2, ncol = 2, bty = "n")
+abline(h = 0, lty = 2, col = "gray60")
+```
+
+Al examinar los perfiles medios de los 3 clusters resultantes, vemos que:
+
+El **cluster 2 (10 porteros) es superior en prácticamente todas las dimensiones**, mientras que el **cluster 3 (8 porteros) es inferior en casi todas** y el **cluster 1 (103 porteros, 85% del total)** representa el portero medio.
+
+La separación se produce, por tanto, **por nivel global de rendimiento (élite, normal, débil)** y no por **estilo de juego**, que era el resultado que esperábamos obtener. Esto ocurre porque los porteros de mayor nivel tienden a ser buenos en todas las dimensiones simultáneamente.
+
+Por lo tanto, la conclusión es clara: con 121 jugadores y la naturaleza tan homogénea de la posición de portero, no hay suficiente diferenciación estadística para que el clustering produzca perfiles de guardametas futbolísticamente útiles, por lo que no tiene sentido continuar con este análisis.

@@ -1,0 +1,179 @@
+Equipo,Liga,Temporada,cluster_km
+barcelona,LaLiga,2025/2026,2
+real-madrid,LaLiga,2025/2026,2
+atletico-madrid,LaLiga,2025/2026,2
+villarreal,LaLiga,2025/2026,3
+real-betis,LaLiga,2025/2026,1
+celta-de-vigo,LaLiga,2025/2026,3
+espanyol,LaLiga,2025/2026,4
+real-sociedad,LaLiga,2025/2026,1
+athletic-bilbao,LaLiga,2025/2026,1
+osasuna,LaLiga,2025/2026,4
+getafe,LaLiga,2025/2026,4
+rayo-vallecano,LaLiga,2025/2026,1
+sevilla,LaLiga,2025/2026,1
+girona-fc,LaLiga,2025/2026,3
+valencia-cf,LaLiga,2025/2026,4
+Deportivo-Alaves,LaLiga,2025/2026,1
+elche,LaLiga,2025/2026,1
+mallorca,LaLiga,2025/2026,4
+Levante-Ud,LaLiga,2025/2026,4
+Real-Oviedo,LaLiga,2025/2026,4
+barcelona,LaLiga,2024/2025,2
+real-madrid,LaLiga,2024/2025,2
+atletico-madrid,LaLiga,2024/2025,3
+villarreal,LaLiga,2024/2025,3
+real-betis,LaLiga,2024/2025,1
+celta-de-vigo,LaLiga,2024/2025,3
+espanyol,LaLiga,2024/2025,4
+real-sociedad,LaLiga,2024/2025,1
+athletic-bilbao,LaLiga,2024/2025,1
+osasuna,LaLiga,2024/2025,4
+getafe,LaLiga,2024/2025,4
+rayo-vallecano,LaLiga,2024/2025,1
+sevilla,LaLiga,2024/2025,1
+girona-fc,LaLiga,2024/2025,3
+valencia-cf,LaLiga,2024/2025,4
+Deportivo-Alaves,LaLiga,2024/2025,4
+mallorca,LaLiga,2024/2025,4
+arsenal-fc,Premier League,2025/2026,3
+manchester-city,Premier League,2025/2026,2
+manchester-united,Premier League,2025/2026,1
+aston-villa,Premier League,2025/2026,3
+chelsea,Premier League,2025/2026,2
+liverpool-fc,Premier League,2025/2026,2
+brentford,Premier League,2025/2026,4
+everton-fc,Premier League,2025/2026,1
+afc-bournemouth,Premier League,2025/2026,1
+fulham,Premier League,2025/2026,3
+Afc-Sunderland,Premier League,2025/2026,4
+newcastle-united,Premier League,2025/2026,1
+brighton-and-hove-albion,Premier League,2025/2026,1
+crystal-palace,Premier League,2025/2026,1
+leeds-united,Premier League,2025/2026,4
+tottenham-hotspur,Premier League,2025/2026,1
+nottingham-forrest,Premier League,2025/2026,4
+west-ham-united,Premier League,2025/2026,4
+FC-Burnley,Premier League,2025/2026,4
+wolverhampton-wanderers,Premier League,2025/2026,4
+arsenal-fc,Premier League,2024/2025,3
+manchester-city,Premier League,2024/2025,2
+manchester-united,Premier League,2024/2025,1
+aston-villa,Premier League,2024/2025,3
+chelsea,Premier League,2024/2025,3
+liverpool-fc,Premier League,2024/2025,2
+brentford,Premier League,2024/2025,1
+everton-fc,Premier League,2024/2025,4
+afc-bournemouth,Premier League,2024/2025,1
+fulham,Premier League,2024/2025,1
+newcastle-united,Premier League,2024/2025,3
+brighton-and-hove-albion,Premier League,2024/2025,1
+crystal-palace,Premier League,2024/2025,1
+tottenham-hotspur,Premier League,2024/2025,3
+nottingham-forrest,Premier League,2024/2025,4
+west-ham-united,Premier League,2024/2025,1
+wolverhampton-wanderers,Premier League,2024/2025,4
+internazionale,Serie A,2025/2026,2
+ac-milan,Serie A,2025/2026,3
+napoli,Serie A,2025/2026,3
+as-roma,Serie A,2025/2026,1
+Como-1907,Serie A,2025/2026,2
+juventus,Serie A,2025/2026,2
+atalanta,Serie A,2025/2026,2
+bologna-fc-1909,Serie A,2025/2026,1
+u.s.-sassuolo,Serie A,2025/2026,4
+udinese,Serie A,2025/2026,4
+s.s.-lazio,Serie A,2025/2026,3
+Parma-Calcio-1913,Serie A,2025/2026,4
+cagliari-calcio,Serie A,2025/2026,4
+torino-fc,Serie A,2025/2026,1
+Genua-CFC,Serie A,2025/2026,4
+acf-fiorentina,Serie A,2025/2026,3
+cremonese,Serie A,2025/2026,4
+lecce,Serie A,2025/2026,4
+Pisa-Sporting-Club,Serie A,2025/2026,4
+hellas-verona,Serie A,2025/2026,4
+internazionale,Serie A,2024/2025,2
+ac-milan,Serie A,2024/2025,3
+napoli,Serie A,2024/2025,3
+as-roma,Serie A,2024/2025,3
+Como-1907,Serie A,2024/2025,1
+juventus,Serie A,2024/2025,2
+atalanta,Serie A,2024/2025,2
+bologna-fc-1909,Serie A,2024/2025,1
+udinese,Serie A,2024/2025,4
+s.s.-lazio,Serie A,2024/2025,3
+Parma-Calcio-1913,Serie A,2024/2025,4
+cagliari-calcio,Serie A,2024/2025,4
+torino-fc,Serie A,2024/2025,4
+Genua-CFC,Serie A,2024/2025,1
+acf-fiorentina,Serie A,2024/2025,4
+lecce,Serie A,2024/2025,4
+hellas-verona,Serie A,2024/2025,4
+bayern-munich,Bundesliga,2025/2026,2
+borussia-dortmund,Bundesliga,2025/2026,1
+tsg-1899-hoffenheim,Bundesliga,2025/2026,1
+vfb-stuttgart,Bundesliga,2025/2026,3
+rb-leipzig,Bundesliga,2025/2026,2
+bayer-04-leverkusen,Bundesliga,2025/2026,3
+eintracht-frankfurt,Bundesliga,2025/2026,3
+sc-freiburg,Bundesliga,2025/2026,4
+augsburg,Bundesliga,2025/2026,4
+union-berlin,Bundesliga,2025/2026,4
+Hamburger-Sv,Bundesliga,2025/2026,4
+borussia-monchengladbach,Bundesliga,2025/2026,3
+koln,Bundesliga,2025/2026,4
+fsv-mainz-05,Bundesliga,2025/2026,1
+Fc-St.-Pauli,Bundesliga,2025/2026,1
+werder-bremen,Bundesliga,2025/2026,1
+vfl-wolfsburg,Bundesliga,2025/2026,4
+1.FC-Heidenheim-1846,Bundesliga,2025/2026,4
+bayern-munich,Bundesliga,2024/2025,2
+borussia-dortmund,Bundesliga,2024/2025,3
+tsg-1899-hoffenheim,Bundesliga,2024/2025,1
+vfb-stuttgart,Bundesliga,2024/2025,3
+rb-leipzig,Bundesliga,2024/2025,1
+bayer-04-leverkusen,Bundesliga,2024/2025,3
+eintracht-frankfurt,Bundesliga,2024/2025,3
+sc-freiburg,Bundesliga,2024/2025,4
+augsburg,Bundesliga,2024/2025,4
+union-berlin,Bundesliga,2024/2025,4
+borussia-monchengladbach,Bundesliga,2024/2025,3
+fsv-mainz-05,Bundesliga,2024/2025,1
+Fc-St.-Pauli,Bundesliga,2024/2025,4
+werder-bremen,Bundesliga,2024/2025,1
+vfl-wolfsburg,Bundesliga,2024/2025,4
+1.FC-Heidenheim-1846,Bundesliga,2024/2025,4
+paris-saint-germain,Ligue 1,2025/2026,2
+lens,Ligue 1,2025/2026,1
+olympique-lyonnais,Ligue 1,2025/2026,3
+olympique-de-marseille,Ligue 1,2025/2026,3
+losc-lille,Ligue 1,2025/2026,1
+stade-rennais,Ligue 1,2025/2026,1
+monaco,Ligue 1,2025/2026,1
+rc-strasbourg,Ligue 1,2025/2026,3
+brest,Ligue 1,2025/2026,1
+lorient,Ligue 1,2025/2026,3
+toulouse,Ligue 1,2025/2026,4
+angers-sco,Ligue 1,2025/2026,4
+Le-Havre-AC,Ligue 1,2025/2026,1
+Paris-Fc,Ligue 1,2025/2026,3
+nice,Ligue 1,2025/2026,4
+auxerre,Ligue 1,2025/2026,4
+nantes,Ligue 1,2025/2026,4
+FC-Metz,Ligue 1,2025/2026,3
+paris-saint-germain,Ligue 1,2024/2025,2
+lens,Ligue 1,2024/2025,1
+olympique-lyonnais,Ligue 1,2024/2025,3
+olympique-de-marseille,Ligue 1,2024/2025,2
+losc-lille,Ligue 1,2024/2025,3
+stade-rennais,Ligue 1,2024/2025,4
+monaco,Ligue 1,2024/2025,1
+rc-strasbourg,Ligue 1,2024/2025,3
+brest,Ligue 1,2024/2025,1
+toulouse,Ligue 1,2024/2025,4
+angers-sco,Ligue 1,2024/2025,4
+Le-Havre-AC,Ligue 1,2024/2025,4
+nice,Ligue 1,2024/2025,1
+auxerre,Ligue 1,2024/2025,4
+nantes,Ligue 1,2024/2025,4

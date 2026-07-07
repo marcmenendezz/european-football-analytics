@@ -1,0 +1,3289 @@
+---
+title: "Proyecto II"
+author: "Raül Casanova Arlandis, Marc Menéndez Zaragozá y Damià Puigcerver Llorens"
+output:
+  html_document: default
+  pdf_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = FALSE,
+  message = FALSE,
+  warning = FALSE,
+  fig.align = "center"
+)
+```
+
+```{r, include=FALSE}
+library(corrplot)
+library(tidyverse)
+library(dplyr)
+library(factoextra)
+library(cluster)
+library(mclust)
+library(tidyr)
+library(ggplot2)
+library(fmsb)
+```
+
+# Objetivo 1: Estilo de juego
+
+## Carga de la base de datos
+
+En primer lugar, cargamos la base de datos `estadisticas_top5_europa.csv`, que contiene 192 observaciones correspondientes a los equipos de las cinco grandes ligas europeas (LaLiga, Premier League, Serie A, Bundesliga y Ligue 1) en las temporadas 2024/25 y 2025/26, con 132 variables de rendimiento por equipo. Tratamos como valores perdidos las cadenas vacías.
+
+```{r}
+df_estilos_juego <- read_delim(
+  "bbdd_def/estadisticas_top5_europa.csv",
+  delim = ";",
+  na = c("", "NA", "N/A", "-", "--")
+)
+```
+
+## Definición de dimensiones
+
+Vamos a establecer unos criterios que definen el valor de cada dimensión. Los criterios son: `posesión`, `verticalidad`, `creación`, `defensa`, `riesgo` y `fase táctica`. Según los valores que tome cada dimensión para cada observación, se le establecerá un estilo de juego u otro a cada equipo.
+
+## Creación dimensiones
+
+Para reducir la dimensionalidad y facilitar la interpretación, agrupamos las variables originales en seis dimensiones conceptuales que capturan ejes reconocibles del estilo de juego: posesión (volumen de pase y control del balón en fases de construcción), verticalidad (progresión del balón hacia campo rival), creación (generación de ocasiones de peligro), defensa (capacidad de recuperación y solidez defensiva), riesgo (pérdidas de balón asumidas en zonas comprometidas) y fase táctica (distribución del juego entre posesión, transiciones y segundas jugadas). Para cada observación calcularemos un score por dimensión, y esos seis scores serán la base del clustering.
+
+```{r}
+d1 <- c("Equipo", "Liga", "Temporada",
+  "Total successful passes from own box",
+  "Total successful passes from 1st third",
+  "Total successful passes from 2nd third",
+  "Offensive touches in phase Ball possession",
+  "Defensive touches in phase Out of Possession",
+  "Total successful passes by low pass"
+)
+
+d2 <- c("Equipo", "Liga", "Temporada",
+"Expected Threat",
+"Progressive passes (PrgP)",
+"Progressive carries (PrgC)",
+"Progressive passes received (PrgR)",
+"Initiate dangerous attacks",
+"Succesful dribbles",
+"Xg total",
+"Open play Xg",
+"Number of offensive actions into the opponent's box",
+"Number of offensive receptions in opponent's box",
+"Total successful passes from opponents box",
+"Shots on Goal"
+)
+
+
+d3 <- c("Equipo", "Liga", "Temporada",
+  "Expected Threat Against",
+  "Defensive stability",
+  "Interception",
+  "Tackles",
+  "Ball regains total",
+  "Ball regains in final third of pitch",
+  "Ground duels won %"
+)
+
+d4 <- c("Equipo", "Liga", "Temporada",
+  "Critical ball losses",
+  "Ball losses total",
+  "Ball losses in own box",
+  "Ball losses in final third",
+  "Ball losses in second third"
+)
+
+
+d5 <- c("Equipo", "Liga", "Temporada",
+  "Offensive touches in phase Attacking Transition",
+  "Offensive touches in phase Ball possession",
+  "Defensive touches in phase Defensive Transition",
+  "Offensive touches in phase Second Balls"
+)
+
+df_d1 <- df_estilos_juego %>% select(all_of(d1))
+df_d2 <- df_estilos_juego %>% select(all_of(d2))
+df_d3 <- df_estilos_juego %>% select(all_of(d3))
+df_d4 <- df_estilos_juego %>% select(all_of(d4))
+df_d5 <- df_estilos_juego %>% select(all_of(d5))
+```
+
+## Normalización (z-score)
+
+Las variables están expresadas en unidades heterogéneas y con magnitudes distintas, por lo que estandarizamos cada una mediante z-score. Lo hacemos agrupando por liga y temporada, de modo que cada valor se interpreta relativo a su competición y campaña; así evitamos que diferencias estructurales entre ligas (ritmo de juego, número de partidos, estilo medio) contaminen la comparación entre equipos. Para aquellas variables donde un valor alto indica un comportamiento "negativo" (por ejemplo, Expected Threat Against o las pérdidas de balón), invertimos el signo multiplicando por –1 tras el z-score, de manera que en todas las variables "más alto = más del concepto de la dimensión". Finalmente, el score de cada dimensión se calcula como la media aritmética de los z-scores de sus variables.
+
+```{r}
+zscore <- function(x) (x - mean(x, na.rm = TRUE)) / sd(x, na.rm = TRUE)
+
+df_d1_z <- df_d1 %>%
+  group_by(Liga, Temporada) %>%
+  mutate(across(where(is.numeric), zscore)) %>%
+  ungroup() %>%
+  mutate(score_d1 = rowMeans(select(., where(is.numeric)), na.rm = TRUE))
+
+df_d2_z <- df_d2 %>%
+  group_by(Liga, Temporada) %>%
+  mutate(across(where(is.numeric), zscore)) %>%
+  ungroup() %>%
+  mutate(score_d2 = rowMeans(select(., where(is.numeric)), na.rm = TRUE))
+
+df_d3_z <- df_d3 %>%
+  group_by(Liga, Temporada) %>%
+  mutate(across(where(is.numeric), zscore)) %>%
+  ungroup() %>%
+  mutate(`Expected Threat Against` = `Expected Threat Against` * -1) %>%
+  mutate(score_d3 = rowMeans(select(., where(is.numeric)), na.rm = TRUE))
+
+df_d4_z <- df_d4 %>%
+  group_by(Liga, Temporada) %>%
+  mutate(across(where(is.numeric), zscore)) %>%
+  ungroup() %>%
+  mutate(score_d4 = rowMeans(select(., where(is.numeric)), na.rm = TRUE))
+
+df_d5_z <- df_d5 %>%
+  group_by(Liga, Temporada) %>%
+  mutate(across(where(is.numeric), zscore)) %>%
+  ungroup() %>%
+  mutate(score_d5 = rowMeans(select(., where(is.numeric)), na.rm = TRUE))
+
+df_clustering <- tibble(
+  Equipo    = df_estilos_juego$Equipo,
+  Liga      = df_estilos_juego$Liga,
+  Temporada = df_estilos_juego$Temporada,
+  score_d1  = df_d1_z$score_d1, 
+  score_d2  = df_d2_z$score_d2,  
+  score_d3  = df_d3_z$score_d3,  
+  score_d4  = df_d4_z$score_d4,  
+  score_d5  = df_d5_z$score_d5   
+)
+```
+
+## Clustering
+
+Antes de realizar el clustering, vamos a revisar 3 cosas: cuántas observaciones perdemos por faltantes, cómo se distribuyen los scores y si hay scores redundantes (correlaciones muy altas entre ellos).
+
+### Control de NAs
+
+```{r}
+cat("Observaciones totales:", nrow(df_clustering), "\n")
+cat("Observaciones con algún score NA:", sum(!complete.cases(df_clustering %>% select(starts_with("score")))), "\n")
+
+df_clustering %>%
+  filter(!complete.cases(select(., starts_with("score")))) %>%
+  dplyr::count(Liga, Temporada)
+```
+
+### Distribución de cada score
+
+```{r}
+df_clustering %>%
+  select(starts_with("score")) %>%
+  pivot_longer(everything(), names_to = "score", values_to = "valor") %>%
+  ggplot(aes(x = valor)) +
+  geom_histogram(bins = 25, fill = "steelblue", color = "white") +
+  facet_wrap(~ score, scales = "free") +
+  theme_minimal()
+```
+
+### Matriz de correlación de las dimensiones
+
+```{r}
+mat_cor <- df_clustering %>%
+  select(starts_with("score")) %>%
+  drop_na() %>%
+  cor()
+
+corrplot(mat_cor, method = "color", type = "upper",
+         addCoef.col = "black", tl.col = "black",
+         number.cex = 0.9, tl.cex = 0.9,
+         mar = c(0,0,1,0))
+```
+
+### Selección del número de clusters
+
+Ahora preparamos la matriz final y usamos tres criterios complementarios para elegir `k`: el método del codo (WSS), la silhouette media y el gap statistic. No siempre coinciden; buscamos un `k` que sea razonable en al menos dos de los tres y que además tenga sentido interpretativo (idealmente entre 3 y 6 estilos).
+
+```{r}
+set.seed(123)
+
+matriz_clustering <- df_clustering %>%
+  select(starts_with("score")) %>%
+  drop_na()
+
+df_clustering_completo <- df_clustering %>%
+  drop_na(starts_with("score"))
+```
+
+#### Método del codo
+
+```{r, fig.width=5, fig.height=3}
+fviz_nbclust(matriz_clustering, kmeans, method = "wss", k.max = 10)
+```
+
+#### Sihoutte media
+
+```{r, fig.width=5, fig.height=3}
+fviz_nbclust(matriz_clustering, kmeans, method = "silhouette", k.max = 10)
+```
+
+#### Gap statistic
+
+```{r, fig.width=5, fig.height=3}
+fviz_nbclust(matriz_clustering, kmeans, method = "gap_stat",
+             k.max = 10, nboot = 50)
+```
+
+Los tres criterios no coinciden en un mismo valor de `k`. El `método del codo` muestra una inflexión clara entre `k=3` y `k=4`, a partir de la cual las mejoras en la suma de cuadrados intra-cluster se vuelven marginales. La `silhouette media` alcanza su máximo en `k=2` (0.34) y desciende al aumentar `k`; esto sugiere que la separación más limpia se obtiene partiendo los equipos en dos grandes grupos. Finalmente, el `gap statistic` presenta su máximo en `k=1` y un patrón irregular, afirmando la idea de que los datos no contienen clusters naturales fuertemente diferenciados.
+
+En conjunto, los tres indicadores describen un fenómeno coherente: los estilos de juego en el fútbol de élite varían de forma gradual más que categórica. Los equipos no caen en arquetipos, sino que se distribuyen a lo largo de ejes continuos (posesión–verticalidad, control–riesgo, bloque alto–bloque bajo).
+
+Dado este contexto, la elección del número de clusters pasa a ser una decisión interpretativa. Optamos por `k=4` por las siguientes razones:
+
+-   Es el valor respaldado por el método del codo, que marca el punto a partir del cual la ganancia de información se estanca.
+
+-   Su silhouette ($\approx 0.25$) es solo ligeramente inferior a la de `k=2` y se mantiene en el mismo rango que los demás valores intermedios, por lo que no perdemos prácticamente calidad de separación.
+
+-   Ofrece una tipología con grano suficiente para que el análisis aporte valor descriptivo. Una partición en `k=2` se limitaría a distinguir equipos dominantes de equipos dominados, perdiendo matices relevantes; con `k=4` podemos aspirar a capturar arquetipos más ricos variados, que es el objetivo del análisis.
+
+-   Valores `$k\geq$5` no mejoran ni el codo ni la silhouette, por lo que añadirían clusters sin ningún tipo de ganancia.
+
+Establecemos por tanto `k=4` como número de clusters para el resto del análisis.
+
+```{r}
+k_optimo <- 4
+```
+
+### Clustering jerárquico
+
+```{r}
+dist_euclidea <- dist(matriz_clustering, method = "euclidean")
+hc_ward <- hclust(dist_euclidea, method = "ward.D2")
+
+fviz_dend(hc_ward, k = k_optimo,
+          cex = 0.5, rect = TRUE, rect_fill = TRUE)
+
+cluster_hc <- cutree(hc_ward, k = k_optimo)
+```
+
+### K-means
+
+```{r, fig.width=6, fig.height=4}
+set.seed(123)
+km <- kmeans(matriz_clustering, centers = k_optimo, nstart = 50, iter.max = 100)
+cluster_km <- km$cluster
+
+fviz_cluster(
+  km,
+  data = matriz_clustering,
+  geom = "point",
+  ellipse.type = "norm",
+  palette = c("#1f77b4", "#ff7f0e", "#2ca02c", "#d62728"),
+  ggtheme = theme_minimal(),
+)
+```
+
+### Comparación entre clusterings
+
+```{r}
+tabla_comparacion <- table(Jerarquico = cluster_hc, Kmeans = cluster_km)
+print(tabla_comparacion)
+```
+
+### Índice de Rand ajustado
+
+```{r}
+ari <- adjustedRandIndex(cluster_hc, cluster_km)
+cat("Adjusted Rand Index entre ambos métodos:", round(ari, 3), "\n")
+```
+
+```{r}
+df_clustering_completo <- df_clustering_completo %>%
+  mutate(cluster_hc = factor(cluster_hc),
+         cluster_km = factor(cluster_km))
+```
+
+### Decisión número de clusters
+
+La comparación entre los dos algoritmos arroja un Rand Index de 0.44, un acuerdo moderado-débil. La tabla de contingencia muestra dos patrones: zonas de fuerte coincidencia entre métodos (el cluster jerárquico 3 se solapa con el k-means 4, y el k-means 2 deriva del jerárquico 1), y zonas de desacuerdo en los equipos situados en el "centro" del espacio de estilos. Este comportamiento es coherente con lo ya observado en el diagnóstico: los estilos de juego son un continuo, y cuando no existen clusters naturales marcados, la partición concreta depende de la geometría de cada algoritmo.
+
+Además, el clustering jerárquico produce un grupo muy pequeño (14 equipos) que recoge los casos extremos (normalmente equipos de posesión y ataque dominantes tipo Manchester City o Bayern), mientras que k-means distribuye los equipos en cuatro grupos de tamaño más equilibrado (entre 23 y 63 equipos cada uno), más adecuados para describir tendencias de estilo.
+
+Por estas razones, adoptamos k-means como método definitivo para el resto del análisis. Los outliers se integrarán en el cluster que corresponda según su perfil global, en lugar de formar un grupo aislado de pocos casos.
+
+## Caracterización
+
+Una vez obtenida la partición en 4 grupos con k-means, pasamos a describir el perfil de cada cluster. Para ello calculamos la media de los 5 scores en cada grupo, lo que nos permite identificar qué dimensiones están representadas en cada estilo.
+
+### Perfil medio de clusteres
+
+```{r}
+df_caracterizacion <- df_clustering_completo %>%
+  rename(
+    posesion     = score_d1,
+    ataque       = score_d2,
+    defensa      = score_d3,
+    riesgo       = score_d4,
+    fase_tactica = score_d5
+  )
+
+perfil_clusters <- df_caracterizacion %>%
+  group_by(cluster_km) %>%
+  summarise(
+    n = n(),
+    across(c(posesion, ataque, defensa, riesgo, fase_tactica),
+           ~ round(mean(.x, na.rm = TRUE), 2))
+  ) %>%
+  arrange(cluster_km)
+
+print(perfil_clusters)
+```
+
+Cada valor representa la posición media del cluster en ese eje (en z-scores, así que 0 = media de la liga/temporada, \>0 = por encima, \<0 = por debajo).
+
+#### Mapa de calor de los perfiles
+
+```{r}
+perfil_long <- perfil_clusters %>%
+  select(-n) %>%
+  pivot_longer(-cluster_km, names_to = "dimension", values_to = "valor") %>%
+  mutate(
+    dimension = factor(dimension,
+                       levels = c("posesion", "ataque", "defensa",
+                                  "riesgo", "fase_tactica"))
+  )
+
+ggplot(perfil_long, aes(x = dimension, y = factor(cluster_km), fill = valor)) +
+  geom_tile(color = "white", linewidth = 0.5) +
+  geom_text(aes(label = sprintf("%.2f", valor)), size = 4) +
+  scale_fill_gradient2(low = "#2166ac", mid = "white", high = "#b2182b",
+                       midpoint = 0, name = "z-score medio") +
+  labs(title = "Perfil medio de cada cluster",
+       subtitle = "Valores positivos = por encima de la media de su liga/temporada",
+       x = NULL, y = "Cluster") +
+  theme_minimal() +
+  theme(panel.grid = element_blank())
+```
+
+### Radar chart por cluster
+
+```{r}
+
+
+scores_range <- perfil_clusters %>%
+  select(posesion, ataque, defensa, riesgo, fase_tactica)
+
+max_vals <- apply(scores_range, 2, max)
+min_vals <- apply(scores_range, 2, min)
+
+rango <- max(abs(max_vals), abs(min_vals)) * 1.1
+
+radar_data <- rbind(
+  rep(rango, 5),
+  rep(-rango, 5),
+  scores_range
+)
+rownames(radar_data) <- c("max", "min", paste("Cluster", 1:4))
+
+
+par(mfrow = c(2, 2), mar = c(1, 1, 2, 1))
+
+colores <- c("#1f77b4", "#ff7f0e", "#2ca02c", "#d62728")
+
+for (i in 1:4) {
+  datos_cluster <- radar_data[c(1, 2, i + 2), ]
+  radarchart(datos_cluster,
+             axistype = 1,
+             pcol = colores[i],
+             pfcol = scales::alpha(colores[i], 0.4),
+             plwd = 2,
+             cglcol = "grey70", cglty = 1, cglwd = 0.6,
+             axislabcol = "grey40",
+             vlcex = 0.9,
+             title = paste0("Cluster ", i,
+                            " (n=", perfil_clusters$n[i], ")"))
+}
+par(mfrow = c(1, 1))
+```
+
+### Equipos representativos
+
+```{r}
+matriz_km <- df_caracterizacion %>%
+  select(posesion, ataque, defensa, riesgo, fase_tactica) %>%
+  as.matrix()
+
+centroides <- km$centers
+colnames(centroides) <- c("posesion", "ataque", "defensa", "riesgo", "fase_tactica")
+
+distancias <- sapply(1:nrow(matriz_km), function(i) {
+  cl <- as.integer(df_caracterizacion$cluster_km[i])
+  sqrt(sum((matriz_km[i, ] - centroides[cl, ])^2))
+})
+
+df_caracterizacion <- df_caracterizacion %>%
+  mutate(dist_centroide = distancias)
+
+representativos <- df_caracterizacion %>%
+  group_by(cluster_km) %>%
+  slice_min(dist_centroide, n = 5) %>%
+  select(cluster_km, Equipo, Liga, Temporada, dist_centroide) %>%
+  arrange(cluster_km, dist_centroide)
+
+print(representativos, n = Inf)
+```
+
+## Conclusiones finales del objetivo
+
+### Resumen general
+
+A partir de una base de datos de 192 observaciones (equipos de las 5 grandes ligas europeas a lo largo de las temporadas 24/25 y 25/26) y 132 variables de rendimiento, hemos construido unos estilos de juego:
+
+### Tipología obtenida
+
+El análisis identifica cuatro estilos de juego diferenciados en el fútbol europeo de élite:
+
+*Cluster 1 — Intensidad y presión (n=51)*. El cluster más interesante del análisis. No se define por tener o no el balón (posesión y ataque en torno a la media), sino por un alto volumen de actividad sin el balón: mucha defensa (+0.51), muchas pérdidas/riesgo asumido (+0.44) y gran peso de fases de transición y segundas jugadas (+0.48). Encaja con el arquetipo de equipo intenso, presionante y vertical. Representantes: Real Sociedad, Athletic, RB Leipzig y Rayo Vallecano, todos ellos ejemplos reconocibles de este estilo en el fútbol europeo actual.
+
+*Cluster 2 — Élite ofensiva de control (n=23).* Es el arquetipo del equipo dominante. Presenta posesión muy alta (+0.93) y, sobre todo, valores de ataque extremadamente altos (+1.68), combinados con muy pocas pérdidas de balón (-0.50). Son equipos que generan peligro sistemáticamente sin ceder el control. Los representativos más cercanos al centroide son Inter 24/25, Real Madrid 25/26, Liverpool 25/26, Barcelona 24/25 y Juventus 25/26: los grandes de Europa con proyectos ofensivos consolidados.
+
+*Cluster 3 — Posesión propositiva (n=41).* Equipos que tienen el balón (+0.45) y atacan (+0.31), pero sin llegar al nivel dominante del cluster 2, y con una clara fragilidad defensiva (-0.48). Son equipos que buscan proponer y juegan adelantados, pero sin la solidez ni la finalización de la élite. Representantes: Celta, Napoli 24/25, Chelsea 24/25, Girona 25/26, Lille.
+
+
+*Cluster 4 — Bloque bajo reactivo (n=63).* Equipos sometidos en el juego: poca posesión (-0.54), ataque muy pobre (-0.80) y baja actividad en transiciones. A diferencia del cluster 1, no compensan la falta de dominio con una intensidad elevada; simplemente resisten. Representantes: Nantes, Union Berlin, Heidenheim, Levante, Udinese. Todos ellos equipos modestos de sus respectivas ligas, candidatos habituales a descenso o permanencia complicada.
+
+### Valor del análisis y limitaciones
+
+La distinción entre el cluster 1 (intensidad) y el cluster 4 (bloque bajo) es una de las conclusiones más valiososas del análisis y justifica haber optado por `k=4` frente a la partición más simple en dos grupos que sugería la silhouette. Además, la distinción entre cluster 2 (élite) y cluster 3 (posesión propositiva) separa el dominio consolidado del intento de dominio.
+
+No obstante, el análisis tiene limitaciones que conviene explicar:
+
+- Los indicadores de validación (silhouette $\approx 0.25$, gap statistic con máximo en k=1) confirman que no existen clusters naturales fuertemente separados en los datos: los estilos de juego se distribuyen en un continuo, y la partición en cuatro grupos impone fronteras sobre ese continuo. Los equipos situados cerca de las fronteras entre clusters deben interpretarse con cautela.
+
+- El acuerdo moderado (ARI = 0.44) entre k-means y clustering jerárquico refuerza lo anterior: los algoritmos coinciden en las zonas centrales de cada cluster pero discrepan en los casos cercanos a los límites.
+
+- Algunos de los scores miden en parte volumen de acciones más que calidad, lo que condiciona la interpretación: un score defensivo alto refleja que el equipo defiende mucho lo que no significa que defienda mejor.
+
+- La dimensión de fase táctica es la menos discriminante entre clusters y podría eliminarse en análisis futuros sin perder información importante.
+
+En conclusión, el objetivo 1 se alcanza satisfactoriamente: se obtiene una tipología de cuatro estilos de juego interpretable, coherente con el conocimiento del fútbol europeo y útil como base descriptiva para análisis posteriores.
+
+
+
+
+# OBJETIVO 2
+```{r setup2, message=FALSE, warning=FALSE}
+library(tidyverse)
+library(ggplot2)
+library(scales)
+library(knitr)
+library(gridExtra)
+library(ggrepel)
+library(broom)
+
+# Paleta de colores por liga
+LIGA_COLORS <- c(
+  "La Liga"        = "#EE2523",
+  "Premier League" = "#3D195B",
+  "Bundesliga"     = "#D20515",
+  "Serie A"        = "#1B3F8C",
+  "Ligue 1"        = "#002654"
+)
+```
+
+Cargamos las librerías necesarias para el análisis y definimos una paleta de colores 
+fija por liga que se usará de forma consistente en todas las visualizaciones.
+
+----
+## 1. CARGA Y LIMPIEZA DE DATOS
+##  1.1 Footystats — indicador base de ventaja local
+
+```{r carga_footystats}
+fs_raw <- read_csv("bbdd_def/footystats_historico.csv")
+
+# Renombrar columna con BOM si existe
+names(fs_raw)[1] <- "Liga"
+
+# Seleccionar variables clave
+fs <- fs_raw %>%
+  select(
+    Liga, Temporada, Equipo,
+    home_ppg   = `Home PPG`,
+    away_ppg   = `Away PPG`,
+    home_gf    = `Home GF`,
+    away_gf    = `Away GF`,
+    home_ga    = `Home GA`,
+    away_ga    = `Away GA`,
+    xg_for_h   = `xG For / Match Home`,
+    xg_for_a   = `xG For / Match Away`,
+    xg_agt_h   = `xG Against / Match Home`,
+    xg_agt_a   = `xG Against / Match Away`,
+    pos_h      = `Possession AVG Home`,
+    pos_a      = `Possession AVG Away`,
+    shots_h    = `Shots Taken / Match Home`,
+    shots_a    = `Shots Taken / Match Away`
+  ) %>%
+  # Limpiar % en posesión
+  mutate(
+    pos_h = as.numeric(str_remove(pos_h, "%")),
+    pos_a = as.numeric(str_remove(pos_a, "%")),
+    # Indicador central: ventaja local en puntos
+    ventaja_ppg  = home_ppg - away_ppg,
+    ventaja_gf   = home_gf  - away_gf,
+    ventaja_xg   = xg_for_h - xg_for_a,
+    ventaja_pos  = pos_h    - pos_a,
+    ventaja_shots= shots_h  - shots_a,
+    # Normalizar nombre de liga
+    Liga_label = case_when(
+      Liga == "la-liga"        ~ "La Liga",
+      Liga == "premier-league" ~ "Premier League",
+      Liga == "bundesliga"     ~ "Bundesliga",
+      Liga == "serie-a"        ~ "Serie A",
+      Liga == "ligue-1"        ~ "Ligue 1"
+    ),
+    # Normalizar temporada a formato "YYYY/YY"
+    Temporada_label = Temporada
+  ) %>%
+  filter(!is.na(ventaja_ppg))
+
+cat(sprintf("Equipos-temporada en footystats: %d\n", nrow(fs)))
+cat(sprintf("Temporadas: %s a %s\n", min(fs$Temporada), max(fs$Temporada)))
+```
+Cargamos `footystats_historico.csv`, que contiene una fila por equipo y temporada con 
+las métricas ya agregadas separadas por contexto local y visitante. De las 732 columnas 
+disponibles seleccionamos únicamente las relevantes para este análisis: puntos por partido, 
+goles, xG, posesión y tiros, tanto en casa como fuera. A partir de ellas calculamos los 
+cinco indicadores de ventaja local (PPG, goles, xG, posesión y tiros) como simple 
+diferencia home − away. También normalizamos los nombres de liga (de formato slug tipo 
+"la-liga" a etiqueta legible "La Liga") y eliminamos los registros sin ventaja calculable.
+
+### 1.2 Fixtures — asistencia y competiciones europeas
+
+```{r carga_fixtures}
+fix_raw <- read_delim(
+  "bbdd_def/fixtures_global_15_24.csv",
+  delim = ";",
+  locale = locale(encoding = "UTF-8"),
+  show_col_types = FALSE
+)
+names(fix_raw)[1] <- "League"
+
+fix <- fix_raw %>%
+  mutate(
+    Team_clean = str_trim(str_remove(Team, "\\s*\\(.*\\)")),
+    Attendance_num = as.numeric(str_remove_all(Attendance, ",")),
+    es_europa = Comp %in% c("Champions Lg", "Europa Lg", "Conf Lg"),
+    # Corrección: str_replace con función no funciona en R, usar str_sub directamente
+    Temporada_label = paste0(str_sub(Season, 1, 4), "/", str_sub(Season, 8, 9))
+  ) %>%
+  filter(League %in% c("La Liga", "Premier League", "Bundesliga", "Serie A", "Ligue 1"))
+
+# ── Diccionario de equivalencias de nombres ────────────────────────────────
+team_map <- tribble(
+  ~fix_name,                  ~fs_name,
+  # LA LIGA
+  "Alavés",                   "Deportivo Alavés",
+  "Almería",                  "UD Almería",
+  "Athletic Club",            "Athletic Club Bilbao",
+  "Atlético Madrid",          "Club Atlético de Madrid",
+  "Barcelona",                "FC Barcelona",
+  "Celta Vigo",               "Real Club Celta de Vigo",
+  "Cádiz",                    "Cádiz CF",
+  "Deportivo La Coruña",      "Deportivo La Coruña",
+  "Eibar",                    "SD Eibar",
+  "Elche",                    "Elche CF",
+  "Espanyol",                 "Reial Club Deportiu Espanyol",
+  "Getafe",                   "Getafe Club de Fútbol",
+  "Girona",                   "Girona FC",
+  "Granada",                  "Granada CF",
+  "Huesca",                   "SD Huesca",
+  "Las Palmas",               "UD Las Palmas",
+  "Leganés",                  "CD Leganés",
+  "Levante",                  "Levante UD",
+  "Mallorca",                 "Real Club Deportivo Mallorca",
+  "Málaga",                   "Málaga CF",
+  "Osasuna",                  "CA Osasuna",
+  "Oviedo",                   "Real Oviedo",
+  "Rayo Vallecano",           "Rayo Vallecano",
+  "Real Betis",               "Real Betis Balompié",
+  "Real Madrid",              "Real Madrid CF",
+  "Real Sociedad",            "Real Sociedad de Fútbol",
+  "Sevilla",                  "Sevilla FC",
+  "Sporting Gijón",           "Real Sporting de Gijón",
+  "Valencia",                 "Valencia CF",
+  "Valladolid",               "Real Valladolid",
+  "Villarreal",               "Villarreal CF",
+  # PREMIER LEAGUE
+  "Arsenal",                  "Arsenal FC",
+  "Aston Villa",              "Aston Villa FC",
+  "Bournemouth",              "AFC Bournemouth",
+  "Brentford",                "Brentford FC",
+  "Brighton & Hove Albion",   "Brighton & Hove Albion FC",
+  "Burnley",                  "Burnley FC",
+  "Cardiff City",             "Cardiff City FC",
+  "Chelsea",                  "Chelsea FC",
+  "Crystal Palace",           "Crystal Palace FC",
+  "Everton",                  "Everton FC",
+  "Fulham",                   "Fulham FC",
+  "Huddersfield Town",        "Huddersfield Town FC",
+  "Hull City",                "Hull City AFC",
+  "Ipswich Town",             "Ipswich Town FC",
+  "Leeds United",             "Leeds United FC",
+  "Leicester City",           "Leicester City FC",
+  "Liverpool",                "Liverpool FC",
+  "Luton Town",               "Luton Town FC",
+  "Manchester City",          "Manchester City FC",
+  "Manchester United",        "Manchester United FC",
+  "Middlesbrough",            "Middlesbrough FC",
+  "Newcastle United",         "Newcastle United FC",
+  "Norwich City",             "Norwich City FC",
+  "Nottingham Forest",        "Nottingham Forest FC",
+  "Sheffield United",         "Sheffield United FC",
+  "Southampton",              "Southampton FC",
+  "Stoke City",               "Stoke City FC",
+  "Sunderland",               "Sunderland AFC",
+  "Swansea City",             "Swansea City AFC",
+  "Tottenham Hotspur",        "Tottenham Hotspur FC",
+  "Watford",                  "Watford FC",
+  "West Bromwich Albion",     "West Bromwich Albion FC",
+  "West Ham United",          "West Ham United FC",
+  "Wolverhampton Wanderers",  "Wolverhampton Wanderers FC",
+  # BUNDESLIGA
+  "Arminia Bielefeld",        "DSC Arminia Bielefeld",
+  "Augsburg",                 "FC Augsburg",
+  "Bayern Munich",            "FC Bayern München",
+  "Bochum",                   "VfL Bochum 1848",
+  "Darmstadt 98",             "SV Darmstadt 1898",
+  "Dortmund",                 "BVB 09 Borussia Dortmund",
+  "Düsseldorf",               "Düsseldorfer TuS Fortuna 1895",
+  "Eintracht Frankfurt",      "Eintracht Frankfurt",
+  "Freiburg",                 "SC Freiburg",
+  "Greuther Fürth",           "SpVgg Greuther Fürth",
+  "Hamburger SV",             "Hamburger SV",
+  "Hannover 96",              "Hannoverscher Sportverein 1896",
+  "Heidenheim",               "1. FC Heidenheim 1846",
+  "Hertha BSC",               "Hertha BSC",
+  "Hoffenheim",               "TSG 1899 Hoffenheim",
+  "Holstein Kiel",            "Kieler SV Holstein 1900",
+  "Ingolstadt",               "FC Ingolstadt 04",
+  "Köln",                     "1. FC Köln",
+  "Leverkusen",               "Bayer 04 Leverkusen",
+  "Mainz 05",                 "1. FSV Mainz 05",
+  "Mönchengladbach",          "Borussia VfL Mönchengladbach",
+  "Paderborn 07",             "SC Paderborn 07",
+  "RB Leipzig",               "Rasen Ballsport Leipzig",
+  "Schalke 04",               "FC Schalke 04",
+  "St Pauli",                 "FC St. Pauli",
+  "Stuttgart",                "VfB Stuttgart 1893",
+  "Union Berlin",             "1. FC Union Berlin",
+  "Werder Bremen",            "SV Werder Bremen",
+  "Wolfsburg",                "VfL Wolfsburg",
+  # SERIE A
+  "Atalanta",                 "Atalanta Bergamasca Calcio",
+  "Benevento",                "Benevento Calcio",
+  "Bologna",                  "Bologna FC 1909",
+  "Brescia",                  "Brescia Calcio",
+  "Cagliari",                 "Cagliari Calcio",
+  "Chievo",                   "AC Chievo Verona",
+  "Como",                     "Calcio Como",
+  "Cremonese",                "US Cremonese",
+  "Crotone",                  "FC Crotone",
+  "Empoli",                   "Empoli FC",
+  "Fiorentina",               "ACF Fiorentina",
+  "Frosinone",                "Frosinone Calcio",
+  "Genoa",                    "Genoa CFC",
+  "Hellas Verona",            "Hellas Verona FC",
+  "Internazionale",           "FC Internazionale Milano",
+  "Juventus",                 "Juventus FC",
+  "Lazio",                    "SS Lazio",
+  "Lecce",                    "US Lecce",
+  "Milan",                    "AC Milan",
+  "Monza",                    "SS Monza 1912",
+  "Napoli",                   "SSC Napoli",
+  "Palermo",                  "US Città di Palermo",
+  "Parma",                    "Parma Calcio 1913",
+  "Pescara",                  "Delfino Pescara 1936",
+  "Pisa",                     "AC Pisa 1909",
+  "Roma",                     "AS Roma",
+  "SPAL",                     "SPAL",
+  "Salernitana",              "US Salernitana 1919",
+  "Sampdoria",                "UC Sampdoria",
+  "Sassuolo",                 "US Sassuolo Calcio",
+  "Spezia",                   "ASD Spezia Calcio 2008",
+  "Torino",                   "Torino FC",
+  "Udinese",                  "Udinese Calcio",
+  "Venezia",                  "Venezia FC",
+  # LIGUE 1
+  "Ajaccio",                  "AC Ajaccio",
+  "Amiens",                   "Amiens SC",
+  "Angers",                   "Angers SCO",
+  "Auxerre",                  "Auxerre",
+  "Bastia",                   "SC Bastia",
+  "Bordeaux",                 "FC Girondins de Bordeaux",
+  "Brest",                    "Stade Brestois 29",
+  "Caen",                     "Stade Malherbe Caen",
+  "Clermont Foot",            "Clermont Foot 63",
+  "Dijon",                    "Dijon FCO",
+  "Guingamp",                 "En Avant Guingamp",
+  "Le Havre",                 "Le Havre AC",
+  "Lens",                     "Racing Club de Lens",
+  "Lille",                    "Lille OSC Métropole",
+  "Lorient",                  "FC Lorient",
+  "Lyon",                     "Olympique Lyonnais",
+  "Marseille",                "Olympique de Marseille",
+  "Metz",                     "FC Metz",
+  "Monaco",                   "AS Monaco FC",
+  "Montpellier",              "Montpellier HSC",
+  "Nancy",                    "AS Nancy-Lorraine",
+  "Nantes",                   "FC Nantes",
+  "Nice",                     "OGC Nice Côte d'Azur",
+  "Nîmes",                    "Nîmes Olympique",
+  "Paris FC",                 "Paris FC",
+  "Paris Saint-Germain",      "Paris Saint-Germain FC",
+  "Reims",                    "Stade de Reims",
+  "Rennes",                   "Stade Rennais FC",
+  "Saint-Étienne",            "AS Saint-Étienne",
+  "Strasbourg",               "RC Strasbourg Alsace",
+  "Toulouse",                 "Toulouse FC",
+  "Troyes",                   "Troyes"
+)
+
+# Aplicar mapeo a fixtures
+fix <- fix %>%
+  left_join(team_map, by = c("Team_clean" = "fix_name"))
+
+cat(sprintf("Partidos en fixtures (5 ligas): %d\n", nrow(fix)))
+cat(sprintf("Equipos sin mapear: %d\n", sum(is.na(fix$fs_name))))
+```
+Cargamos `fixtures_global_15_24.csv`, que contiene los partidos individuales de cada equipo 
+desde 2015 hasta 2026. De este archivo nos interesan dos cosas concretas: la asistencia 
+por partido (para construir el proxy del factor público) y la competición en la que se 
+jugó cada partido (para identificar qué equipos disputaron Champions League, Europa League 
+o Conference League en cada temporada). Limpiamos el nombre del equipo eliminando el 
+sufijo de liga que traen entre paréntesis, convertimos la asistencia a numérico, marcamos 
+los partidos europeos y transformamos el formato de temporada para que coincida con el de 
+footystats. Finalmente aplicamos un diccionario de equivalencias de nombres para poder 
+cruzar ambas fuentes correctamente.
+
+### 1.3 Asistencia media por equipo-temporada
+
+```{r asistencia_media}
+# Solo partidos en casa de liga
+asistencia <- fix %>%
+  filter(
+    Venue == "Home",
+    Comp %in% c("La Liga","Premier League","Bundesliga","Serie A","Ligue 1"),
+    !is.na(Attendance_num),
+    !is.na(fs_name)
+  ) %>%
+  group_by(fs_name, League, Temporada_label) %>%
+  summarise(
+    asistencia_media = mean(Attendance_num, na.rm = TRUE),
+    n_partidos_casa  = n(),
+    .groups = "drop"
+  )
+
+cat(sprintf("Registros equipo-temporada con asistencia: %d\n", nrow(asistencia)))
+```
+A partir de los partidos en casa de liga (`Venue == "Home"`), calculamos la asistencia 
+media por equipo y temporada. Este valor actuará como proxy del factor público a lo largo 
+del análisis: cuanto mayor sea, más respaldo de afición tiene el equipo en su estadio. 
+Solo consideramos partidos de liga para no mezclar aforos de competiciones europeas, que 
+suelen ser atípicos (llenos o con aforo restringido).
+
+###1.4 Equipos con presencia europea por temporada
+
+```{r equipos_europa}
+equipos_europa <- fix %>%
+  filter(
+    es_europa,
+    !is.na(fs_name)
+  ) %>%
+  group_by(fs_name, Temporada_label) %>%
+  summarise(
+    competicion_europea = first(Comp),
+    partidos_europa     = n(),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    nivel_europa = case_when(
+      competicion_europea == "Champions Lg" ~ "Champions League",
+      competicion_europea == "Europa Lg"    ~ "Europa League",
+      competicion_europea == "Conf Lg"      ~ "Conference League",
+      TRUE                                  ~ "Otra"
+    )
+  )
+
+cat(sprintf("Registros equipo-temporada en Europa: %d\n", nrow(equipos_europa)))
+```
+
+Identificamos qué equipos disputaron competición europea en cada temporada y en qué nivel. 
+Para cada combinación equipo-temporada nos quedamos con la competición de mayor nivel 
+(Champions League > Europa League > Conference League), ya que un equipo puede aparecer 
+en varias competiciones europeas en la misma temporada. Este dato se usará después para 
+segmentar los equipos en la Hipótesis 3.
+
+### 1.5 Dataset integrado
+
+```{r dataset_final}
+df <- fs %>%
+  left_join(asistencia,     by = c("Equipo" = "fs_name", "Temporada_label")) %>%
+  left_join(equipos_europa, by = c("Equipo" = "fs_name", "Temporada_label")) %>%
+  mutate(
+    juega_europa   = !is.na(nivel_europa),
+    nivel_europa   = replace_na(nivel_europa, "Sin Europa"),
+    # Clasificar asistencia en cuartiles
+    cuartil_asist  = ntile(asistencia_media, 4),
+    grupo_asist    = case_when(
+      cuartil_asist == 4 ~ "Alto (Q4)",
+      cuartil_asist == 3 ~ "Medio-Alto (Q3)",
+      cuartil_asist == 2 ~ "Medio-Bajo (Q2)",
+      cuartil_asist == 1 ~ "Bajo (Q1)",
+      TRUE               ~ "Sin dato"
+    )
+  )
+
+cat(sprintf("Dataset final: %d equipos-temporada\n", nrow(df)))
+cat(sprintf("  Con asistencia:      %d\n", sum(!is.na(df$asistencia_media))))
+cat(sprintf("  Con Europa:          %d\n", sum(df$juega_europa)))
+cat(sprintf("  Con ambos datos:     %d\n", sum(!is.na(df$asistencia_media) & df$juega_europa)))
+```
+Construimos el dataset integrado uniendo las tres fuentes anteriores: los indicadores de 
+ventaja local de footystats, la asistencia media de fixtures y la presencia europea. El 
+join se hace sobre equipo y temporada. Los equipos sin dato de Europa quedan etiquetados 
+como "Sin Europa". Adicionalmente clasificamos la asistencia en cuartiles para poder 
+hacer segmentaciones de "público alto/bajo" en la Hipótesis 3.
+
+---
+## 2. PASO 1 — Indicador base: ventaja local por equipo y temporada
+
+```{r indicador_base, fig.width=11, fig.height=5}
+# Distribución general de la ventaja local
+ggplot(df, aes(x = ventaja_ppg, fill = Liga_label)) +
+  geom_histogram(binwidth = 0.2, alpha = 0.8, color = "white") +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "black", linewidth = 0.8) +
+  facet_wrap(~Liga_label, ncol = 5) +
+  scale_fill_manual(values = LIGA_COLORS) +
+  labs(
+    title    = "Distribución de la ventaja local por liga",
+    subtitle = "Ventaja local = Home PPG − Away PPG  |  Todas las temporadas",
+    x        = "Ventaja local (PPG)",
+    y        = "Nº equipos-temporada",
+    fill     = NULL
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    legend.position = "none",
+    plot.title      = element_text(face = "bold"),
+    strip.text      = element_text(face = "bold")
+  )
+```
+
+```{r tabla_resumen_base}
+df %>%
+  group_by(Liga_label) %>%
+  summarise(
+    `N equipos-temp.`   = n(),
+    `Ventaja PPG media` = round(mean(ventaja_ppg, na.rm=TRUE), 3),
+    `Ventaja xG media`  = round(mean(ventaja_xg,  na.rm=TRUE), 3),
+    `Ventaja Goles`     = round(mean(ventaja_gf/19, na.rm=TRUE), 3),
+    `% con ventaja > 0` = paste0(round(mean(ventaja_ppg > 0)*100, 1), "%")
+  ) %>%
+  arrange(desc(`Ventaja PPG media`)) %>%
+  kable(caption = "Ventaja local media por liga (todas las temporadas)")
+```
+
+---
+
+
+Antes de contrastar las hipótesis, exploramos la distribución general de la ventaja local 
+para tener una línea base. Visualizamos el histograma por liga para ver si la distribución 
+es simétrica o sesgada, y calculamos la ventaja media en PPG, xG y goles por liga en toda 
+la serie histórica. Esto nos permite identificar qué ligas tienen estructuralmente más 
+ventaja local antes de analizar su evolución o sus causas.
+
+
+El eje X es la ventaja local (Home PPG − Away PPG) y el eje Y el número de equipos-temporada. Cada barra representa cuántos equipos-temporada tienen ese nivel de ventaja local. La línea discontinua vertical marca el cero, es decir, donde un equipo rinde exactamente igual en casa que fuera.
+Lo que se lee barra a barra:
+Bundesliga — La distribución arranca desde valores negativos (-1) y tiene su pico principal entre 0 y 0.2, con barras bastante repartidas hacia la derecha hasta 1.5. Es la liga con más dispersión, lo que indica mayor heterogeneidad entre equipos: algunos tienen ventaja local muy alta y otros casi ninguna.
+La Liga — Pico muy marcado y estrecho entre 0.2 y 0.6, con muy pocas observaciones por debajo de cero. Es la distribución más concentrada y desplazada a la derecha de las cinco, lo que explica que sea la liga con mayor ventaja media. Casi todos los equipos, independientemente de su nivel, sacan partido de jugar en casa.
+Ligue 1 — Distribución bastante plana y uniforme, con barras de altura similar desde 0 hasta 1. Esto refleja poca consistencia en la ventaja local: no hay un patrón claro, algunos equipos la tienen alta y otros baja, sin una tendencia dominante.
+Premier League — Forma más acampanada y simétrica, centrada alrededor de 0.4-0.6. Es la distribución más "normal" de las cinco, lo que sugiere que la ventaja local en Inglaterra es homogénea entre equipos: todos tienen más o menos la misma, ni muy alta ni muy baja.
+Serie A — Similar a la Premier en forma pero con el pico ligeramente más bajo (0.2-0.4) y con una cola izquierda más pronunciada. Hay más equipos-temporada con ventaja local cercana a cero o negativa que en otras ligas, lo que es consistente con que sea la liga con menor ventaja media (0.309 PPG).
+---
+
+
+
+---
+
+## 3. HIPÓTESIS 1 — El efecto pandemia
+
+```{r h1_serie_temporal, fig.width=12, fig.height=6}
+# Agregado por liga y temporada
+evolucion <- df %>%
+  group_by(Liga_label, Temporada_label) %>%
+  summarise(
+    ventaja_media = mean(ventaja_ppg, na.rm = TRUE),
+    ventaja_xg    = mean(ventaja_xg,  na.rm = TRUE),
+    n             = n(),
+    .groups       = "drop"
+  )
+
+# Media global por temporada
+global <- df %>%
+  group_by(Temporada_label) %>%
+  summarise(
+    ventaja_media = mean(ventaja_ppg, na.rm = TRUE),
+    .groups       = "drop"
+  )
+
+ggplot(evolucion, aes(x = Temporada_label, y = ventaja_media, group = Liga_label)) +
+  # Banda pandemia
+  annotate("rect", xmin = "2020/21", xmax = "2021/22",
+           ymin = -Inf, ymax = Inf,
+           fill = "orange", alpha = 0.15) +
+  annotate("text", x = "2020/21", y = 0.85,
+           label = "COVID\n(sin público)", size = 3.2,
+           color = "darkorange", fontface = "italic") +
+  geom_line(aes(color = Liga_label), linewidth = 1, alpha = 0.7) +
+  geom_point(aes(color = Liga_label), size = 2.5) +
+  # Media global
+  geom_line(data = global, aes(x = Temporada_label, y = ventaja_media, group = 1),
+            linetype = "dashed", color = "black", linewidth = 1.2) +
+  scale_color_manual(values = LIGA_COLORS) +
+  scale_x_discrete(guide = guide_axis(angle = 45)) +
+  labs(
+    title    = "H1 — Evolución de la ventaja local por liga y temporada",
+    subtitle = "Línea discontinua = media global de las 5 ligas  |  Zona naranja = temporada COVID",
+    x        = NULL,
+    y        = "Ventaja local media (Home PPG − Away PPG)",
+    color    = "Liga"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title    = element_text(face = "bold"),
+    legend.position = "bottom"
+  )
+```
+
+Primero calcula la ventaja local media (Home PPG − Away PPG) agrupada por liga y temporada, y por otro lado la media global de todas las ligas juntas por temporada. Luego representa ambas cosas en un gráfico de líneas: una línea por liga con sus colores identificativos, y una línea discontinua negra que es la media global. La banda naranja se añade manualmente para marcar visualmente la temporada 2020/21 como el año sin público por la pandemia.
+
+En cuanto a los resultados:
+Lo más llamativo del gráfico es precisamente lo que queríamos contrastar: en la temporada 2020/21 (zona naranja) la media global cae de forma clara hasta aproximadamente 0.22 PPG, que es el valor más bajo de toda la serie. Todas las ligas convergen hacia abajo en ese punto, algo que no ocurre en ninguna otra temporada.
+Antes de la pandemia (2015/16 a 2019/20) las líneas oscilan entre 0.4 y 0.7, con bastante variabilidad entre ligas pero manteniéndose todas claramente por encima de cero. El año previo (2019/20) ya muestra una bajada, probablemente porque esa temporada también terminó parcialmente sin público tras el parón de marzo.
+Tras la pandemia (2021/22 en adelante) la recuperación es visible pero no homogénea: la media global sube de vuelta hacia 0.35-0.45, pero hay ligas que se recuperan más rápido (La Liga, que llega a 0.59 en 2022/23) y otras que quedan más deprimidas o con más oscilaciones (Premier League, Bundesliga en temporadas recientes).
+Un dato llamativo es 2025/26, donde la Bundesliga sube a 0.65 mientras la Premier cae a 0.15, lo que genera la mayor divergencia entre ligas de toda la serie. Esto puede deberse a que esa temporada todavía está en curso y tiene pocos partidos registrados, lo que infla o deprime los promedios.
+En conjunto, el gráfico apoya visualmente la H1: la caída en 2020/21 es clara y generalizada, y la recuperación posterior es real aunque con ruido entre ligas.
+
+```{r h1_test_estadistico}
+# Test: ¿Es la ventaja de 2020/21 significativamente menor?
+df_pre    <- df %>% filter(Temporada_label %in% c("2018/19","2019/20"))
+df_covid  <- df %>% filter(Temporada_label == "2020/21")
+df_post   <- df %>% filter(Temporada_label %in% c("2021/22","2022/23","2023/24"))
+
+test_covid <- t.test(df_pre$ventaja_ppg, df_covid$ventaja_ppg, alternative = "greater")
+test_recup <- t.test(df_post$ventaja_ppg, df_covid$ventaja_ppg, alternative = "greater")
+
+tibble(
+  Comparación         = c("Pre-COVID vs COVID", "Post-COVID vs COVID"),
+  `Media Pre/Post`    = c(round(mean(df_pre$ventaja_ppg,  na.rm=TRUE), 3),
+                          round(mean(df_post$ventaja_ppg, na.rm=TRUE), 3)),
+  `Media COVID`       = round(mean(df_covid$ventaja_ppg, na.rm=TRUE), 3),
+  `p-valor`           = c(round(test_covid$p.value, 4), round(test_recup$p.value, 4)),
+  Significativo       = c(test_covid$p.value < 0.05, test_recup$p.value < 0.05)
+) %>% kable(caption = "H1 — Test t: ¿Cayó la ventaja local en la temporada COVID?")
+```
+
+Divide el dataset en tres grupos temporales: pre-COVID (2018/19 y 2019/20), COVID (2020/21) y post-COVID (2021/22 a 2023/24). Luego aplica un test t de una cola en cada comparación, preguntando específicamente si la ventaja local antes y después fue significativamente mayor que durante el COVID. El test t compara las medias de dos grupos y el p-valor indica la probabilidad de que esa diferencia sea fruto del azar.
+
+En cuanto a los resultados:
+Los números son muy contundentes:
+
+La ventaja local media pre-COVID era 0.395 PPG, durante el COVID cayó a 0.199 PPG, prácticamente la mitad.
+La ventaja post-COVID es 0.385 PPG, casi idéntica a la pre-COVID, lo que confirma la recuperación.
+En ambas comparaciones el p-valor es 0.0002 (2e-04), muy por debajo del umbral estándar de 0.05, y en ambos casos Significativo = TRUE.
+
+Esto significa que la caída durante el COVID no fue casualidad ni ruido estadístico: fue una caída real, generalizada y estadísticamente demostrable. Y la recuperación posterior también es significativa respecto al año pandémico.
+En conjunto, este test confirma la H1: el factor público es un componente estructural de la ventaja local. Cuando desapareció el público en 2020/21, la ventaja local cayó a la mitad, y cuando volvió, la ventaja se recuperó a niveles prácticamente idénticos a los anteriores.
+
+
+```{r h1_xg, fig.width=11, fig.height=5}
+# Comparar PPG vs xG para ver si el rendimiento también cayó o solo el resultado
+evolucion %>%
+  left_join(
+    df %>% group_by(Liga_label, Temporada_label) %>%
+      summarise(ventaja_xg_m = mean(ventaja_xg, na.rm=TRUE), .groups="drop"),
+    by = c("Liga_label","Temporada_label")
+  ) %>%
+  pivot_longer(c(ventaja_media, ventaja_xg_m), names_to = "Métrica", values_to = "Valor") %>%
+  mutate(Métrica = if_else(Métrica == "ventaja_media", "Ventaja PPG", "Ventaja xG")) %>%
+  ggplot(aes(x = Temporada_label, y = Valor, color = Liga_label, linetype = Métrica, group = interaction(Liga_label, Métrica))) +
+  annotate("rect", xmin = "2020/21", xmax = "2021/22", ymin = -Inf, ymax = Inf,
+           fill = "orange", alpha = 0.12) +
+  geom_line(linewidth = 0.9) +
+  geom_point(size = 2) +
+  scale_color_manual(values = LIGA_COLORS) +
+  scale_x_discrete(guide = guide_axis(angle = 45)) +
+  facet_wrap(~Liga_label, ncol = 5) +
+  labs(
+    title    = "H1 — Ventaja local: resultado (PPG) vs rendimiento real (xG)",
+    subtitle = "¿Cayó solo el resultado o también el rendimiento en la temporada COVID?",
+    x = NULL, y = "Ventaja local", color = "Liga", linetype = "Métrica"
+  ) +
+  theme_minimal(base_size = 10) +
+  theme(
+    legend.position = "bottom",
+    strip.text      = element_text(face = "bold"),
+    plot.title      = element_text(face = "bold")
+  )
+```
+Añade una capa de profundidad al análisis anterior. En lugar de mirar solo el resultado (PPG), cruza dos métricas por liga y temporada: la ventaja en puntos (línea continua) y la ventaja en xG (línea discontinua). El xG mide las ocasiones de gol generadas independientemente del resultado final, así que comparar ambas permite responder una pregunta clave: ¿los equipos locales jugaron peor en el COVID, o simplemente no convirtieron igual sin el empuje del público.
+
+En cuanto a los resultados:
+Lo más importante es que en la zona naranja (2020/21) las dos líneas caen juntas en prácticamente todas las ligas. Esto es relevante porque significa que la caída no fue solo un problema de conversión o de resultados ajustados, sino que los equipos locales también generaron menos peligro real. El público no solo afecta al ánimo, afecta al juego.
+Liga por liga hay matices interesantes:
+
+Bundesliga y La Liga son las que muestran la caída más pronunciada en PPG durante el COVID, y en ambos casos el xG también baja, aunque algo menos, lo que sugiere que parte de la caída en resultados fue también mala suerte o menor efectividad.
+Ligue 1 tiene el comportamiento más errático de las cinco, con oscilaciones grandes en todas las temporadas, lo que es consistente con lo que ya vimos en el histograma de la sección 2.
+Premier League llama la atención porque en 2020/21 la caída en PPG es la más extrema de su serie (cerca de 0), pero el xG baja menos. Esto sugiere que en Inglaterra el público tiene un peso especialmente alto en la conversión de ocasiones en puntos, más allá del juego en sí.
+Serie A es la liga donde PPG y xG van más pegados a lo largo de toda la serie, lo que indica mayor consistencia entre rendimiento y resultado.
+
+En conjunto este gráfico refuerza y matiza la H1: la pandemia afectó tanto al rendimiento real como a los resultados, pero no en la misma proporción en todas las ligas, lo que abre la puerta a hablar del peso diferencial del público según la cultura futbolística de cada país.
+---
+
+## 4. HIPÓTESIS 2 — Diferencias entre ligas
+
+```{r h2_boxplot, fig.width=11, fig.height=6}
+df %>%
+  mutate(Liga_label = fct_reorder(Liga_label, ventaja_ppg, median, .desc = TRUE)) %>%
+  ggplot(aes(x = Liga_label, y = ventaja_ppg, fill = Liga_label)) +
+  geom_boxplot(alpha = 0.75, outlier.shape = 21, outlier.size = 2) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey40") +
+  stat_summary(fun = mean, geom = "point", shape = 23, size = 3,
+               fill = "white", color = "black") +
+  scale_fill_manual(values = LIGA_COLORS) +
+  labs(
+    title    = "H2 — Distribución de la ventaja local por liga",
+    subtitle = "Diamante blanco = media  |  Ordenado por mediana",
+    x        = NULL,
+    y        = "Ventaja local (Home PPG − Away PPG)",
+    fill     = NULL
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "none", plot.title = element_text(face = "bold"))
+```
+
+Representa la distribución completa de la ventaja local para cada liga mediante boxplots ordenados de mayor a menor mediana. Cada caja resume toda la serie histórica de equipos-temporada de esa liga. La línea negra central es la mediana, el diamante blanco es la media, los bigotes muestran el rango general y los puntos sueltos son valores atípicos por debajo de cero.
+
+En cuanto a los resultados:
+El orden de izquierda a derecha ya es una conclusión en sí mismo: La Liga > Ligue 1 > Premier League > Bundesliga > Serie A en términos de mediana de ventaja local.
+Liga por liga:
+
+La Liga tiene la caja más alta y compacta, con mediana y media claramente por encima de 0.5. Es la liga donde la ventaja local es más consistente y elevada, con muy pocos valores negativos.
+Ligue 1 sorprende en segunda posición, por encima de Premier y Bundesliga. Su caja es amplia hacia abajo, lo que indica más variabilidad, pero la mediana es alta.
+Premier League tiene la caja más estrecha de las cinco, lo que confirma lo que ya veíamos en el histograma: es la liga más homogénea, todos los equipos tienen una ventaja local similar, ni muy alta ni muy baja. El outlier inferior corresponde casi con certeza a la temporada COVID.
+Bundesliga tiene media y mediana similares a Premier pero con más dispersión, especialmente hacia abajo, con dos outliers negativos visibles.
+Serie A es la liga con la caja más baja y desplazada hacia la derecha (valores más bajos), con el outlier más extremo de todas (-1), y es la única donde la mediana está claramente por debajo de 0.5. Confirma ser la liga con menor ventaja local estructural.
+
+En conjunto este boxplot apoya parcialmente la H2: hay diferencias claras entre ligas, pero el orden no es exactamente el que predecía la hipótesis (que Bundesliga y Premier serían las más altas por asistencia). La Liga domina pese a no tener la mayor asistencia media, lo que sugiere que hay otros factores además del público que explican la ventaja local.
+
+
+```{r h2_asistencia_correlacion, fig.width=9, fig.height=6}
+# Asistencia media por liga y temporada
+asist_liga <- fix %>%
+  filter(
+    Venue == "Home",
+    Comp %in% c("La Liga","Premier League","Bundesliga","Serie A","Ligue 1"),
+    !is.na(Attendance_num)
+  ) %>%
+  group_by(League, Temporada_label) %>%
+  summarise(
+    asist_media_liga = mean(Attendance_num, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  rename(Liga_label = League)
+
+ventaja_liga <- df %>%
+  group_by(Liga_label, Temporada_label) %>%
+  summarise(ventaja_media = mean(ventaja_ppg, na.rm = TRUE), .groups = "drop")
+
+h2_data <- ventaja_liga %>%
+  inner_join(asist_liga, by = c("Liga_label","Temporada_label")) %>%
+  filter(Temporada_label != "2020/21")  # excluir COVID para no contaminar
+
+cor_val <- cor(h2_data$asist_media_liga, h2_data$ventaja_media, use = "complete.obs")
+
+ggplot(h2_data, aes(x = asist_media_liga, y = ventaja_media, color = Liga_label)) +
+  geom_point(size = 3, alpha = 0.8) +
+  geom_smooth(method = "lm", se = TRUE, color = "grey40", linetype = "dashed") +
+  geom_text_repel(aes(label = paste0(str_sub(Liga_label,1,3), " ", Temporada_label)),
+                  size = 2.8, max.overlaps = 15) +
+  scale_color_manual(values = LIGA_COLORS) +
+  scale_x_continuous(labels = comma) +
+  annotate("text", x = Inf, y = Inf,
+           label = sprintf("r = %.3f", cor_val),
+           hjust = 1.2, vjust = 1.5, size = 5, fontface = "bold") +
+  labs(
+    title    = "H2 — ¿Más asistencia = más ventaja local?",
+    subtitle = "Cada punto = liga × temporada (excl. COVID)  |  r = correlación de Pearson",
+    x        = "Asistencia media por partido (local)",
+    y        = "Ventaja local media (PPG)",
+    color    = "Liga"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(plot.title = element_text(face = "bold"), legend.position = "bottom")
+```
+Calcula la asistencia media por liga y temporada a partir de los partidos en casa de fixtures, lo cruza con la ventaja local media de footystats, excluye el año COVID para no contaminar la correlación, y representa cada combinación liga×temporada como un punto en un scatter. Añade una línea de tendencia global y calcula la correlación de Pearson (r) para cuantificar si más público se traduce en más ventaja local.
+
+En cuanto a los resultados:
+El dato más importante está en la esquina superior derecha: r = -0.098. Una correlación negativa y prácticamente cero. Esto significa que no existe relación entre asistencia media y ventaja local cuando miramos a nivel de liga×temporada.
+Mirando el gráfico se entiende visualmente por qué:
+
+La Bundesliga (puntos rojos) se agrupa en la zona derecha del eje X, con asistencias entre 35.000 y 45.000, pero su ventaja local está muy dispersa, desde 0.1 hasta 0.65. Es la liga con más público pero no la que más ventaja local tiene.
+La Liga (puntos rojo-naranja) se sitúa en asistencias medias de 25.000-30.000, bastante por debajo de Bundesliga y Premier, pero sus puntos están concentrados en la parte alta del eje Y, con ventajas locales consistentemente altas.
+La Premier League (morado) tiene asistencias altas (35.000-42.000) pero sus ventajas locales son de las más bajas y con tendencia decreciente en temporadas recientes.
+Ligue 1 y Serie A tienen las asistencias más bajas (15.000-30.000) pero sus valores de ventaja local son muy dispersos, tanto altos como bajos.
+
+La conclusión es clara y va contra la hipótesis inicial: la asistencia a nivel de liga no predice la ventaja local. La Liga tiene poca asistencia relativa y mucha ventaja local; la Bundesliga tiene mucha asistencia y ventaja local mediocre. Esto refuerza la idea de que la ventaja local depende más de factores culturales, tácticos y de intensidad del juego que del simple volumen de público en las gradas.
+
+
+```{r h2_heatmap, fig.width=11, fig.height=5}
+# Heatmap ventaja local por liga × temporada
+ventaja_liga %>%
+  ggplot(aes(x = Temporada_label, y = Liga_label, fill = ventaja_media)) +
+  geom_tile(color = "white", linewidth = 0.4) +
+  geom_text(aes(label = round(ventaja_media, 2)), size = 3.2, fontface = "bold") +
+  scale_fill_gradient2(low = "#C8102E", mid = "white", high = "#034694",
+                       midpoint = 0, name = "Ventaja\nlocal (PPG)") +
+  scale_x_discrete(guide = guide_axis(angle = 45)) +
+  labs(
+    title    = "H2 — Heatmap de ventaja local por liga y temporada",
+    subtitle = "Azul = mayor ventaja local  |  Rojo = menor (o negativa)",
+    x        = NULL, y        = NULL
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(plot.title = element_text(face = "bold"),
+        axis.text.y = element_text(face = "bold"))
+```
+Representa la ventaja local media de cada liga en cada temporada en forma de mapa de calor. Cada celda es una combinación liga×temporada y su color va de blanco/rojo (ventaja baja o nula) a azul oscuro (ventaja alta). Los números dentro de cada celda muestran el valor exacto. Es el gráfico más completo para ver de un vistazo la evolución temporal y las diferencias entre ligas al mismo tiempo
+
+En cuanto a los resultados:
+Lo primero que salta a la vista es la columna de 2020/21: es la más clara de todo el heatmap en todas las ligas sin excepción, con valores de 0.02 (Premier), 0.08 (Ligue 1 y Bundesliga), 0.11 (Serie A) y 0.36 (La Liga, que es la única que aguanta algo). Esto confirma visualmente y de forma muy limpia lo que ya demostraba el test estadístico de H1.
+Por ligas:
+
+La Liga es la fila más consistentemente azul de las cinco. No tiene ninguna celda blanca ni roja, sus valores oscilan entre 0.36 (COVID) y 0.61, y en todas las temporadas recientes se mantiene por encima de 0.43. Es la liga más estable y con mayor ventaja local sostenida.
+Bundesliga tiene dos temporadas muy llamativas: 2019/20 con apenas 0.08 (antes incluso del COVID, probablemente por el parón de marzo que ya afectó esa temporada) y 2024/25 con 0.05, su mínimo histórico, lo que contrasta con valores altos en otras temporadas como 0.62 en 2016/17.
+Ligue 1 es la liga con más variabilidad: va de 0.08 en el COVID a 0.67 en 2016/17 y 0.64 en 2025/26, con oscilaciones muy grandes entre temporadas consecutivas. Esto explica por qué en el boxplot tenía la caja más ancha.
+Premier League muestra una tendencia bajista clara en los últimos años: de 0.56 en 2022/23 baja a 0.28, 0.26 y 0.33 en las tres temporadas siguientes, lo que sugiere que la ventaja local en Inglaterra se está erosionando progresivamente.
+Serie A tiene los valores más bajos y más irregulares, con varios años por debajo de 0.22 y una tendencia general a la baja desde 2016/17.
+
+En conjunto el heatmap confirma parcialmente la H2: sí hay diferencias entre ligas, y son persistentes en el tiempo, pero el patrón no responde a la asistencia sino a factores propios de cada competición. La Liga domina con consistencia, la Premier se erosiona, y la Bundesliga es la más volátil pese a tener el mayor público.
+---
+
+
+
+## 5. HIPÓTESIS 3 — Público, Europa y ventaja local
+
+```{r h3_europa_vs_no, fig.width=10, fig.height=5}
+df %>%
+  filter(!is.na(asistencia_media)) %>%
+  mutate(nivel_europa = fct_relevel(nivel_europa,
+                                    "Champions League","Europa League",
+                                    "Conference League","Sin Europa")) %>%
+  ggplot(aes(x = nivel_europa, y = ventaja_ppg, fill = nivel_europa)) +
+  geom_boxplot(alpha = 0.75, outlier.shape = 21) +
+  stat_summary(fun = mean, geom = "point", shape = 23, size = 3,
+               fill = "white", color = "black") +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey40") +
+  scale_fill_manual(values = c(
+    "Champions League"  = "#C8A400",
+    "Europa League"     = "#C0C0C0",
+    "Conference League" = "#CD7F32",
+    "Sin Europa"        = "#AAAAAA"
+  )) +
+  labs(
+    title    = "H3 — Ventaja local según nivel de competición europea",
+    subtitle = "Diamante blanco = media del grupo  |  Solo equipos con dato de asistencia",
+    x        = NULL, y = "Ventaja local (Home PPG − Away PPG)",
+    fill     = NULL
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "none", plot.title = element_text(face = "bold"))
+```
+"Se toma la primera competición europea registrada por equipo-temporada,
+que corresponde a la competición de mayor prestigio en la que participó
+inicialmente (Champions > Europa Lg > Conf Lg)"
+
+
+Divide todos los equipos-temporada en cuatro grupos según su nivel de participación europea (Champions League, Europa League, Conference League o Sin Europa) y compara su ventaja local mediante boxplots. Solo incluye equipos con dato de asistencia disponible para que la comparativa sea consistente con el resto de la H3.
+
+En cuanto a los resultados:
+Las cuatro cajas están a alturas similares, pero hay matices importantes mirando la mediana (línea negra) y la media (diamante blanco):
+
+Conference League (naranja) tiene la mediana más alta de las cuatro, lo que significa que el equipo típico de Conference tiene más ventaja local que el típico de Champions o Europa League. Los equipos de Conference viajan a campos poco habituales, en países y ciudades menos rodadas en Europa, lo que amplifica el factor campo. El equipo visitante está más desorientado que cuando juega en un estadio de Champions que visita habitualmente.
+Champions League (dorado) tiene la caja más alta en su parte superior, pero su mediana está por debajo de Conference. Tiene más dispersión hacia arriba porque incluye algunos equipos con ventaja local muy alta, pero el equipo típico tiene menos ventaja local que en Conference. Esto tiene sentido: los visitantes en Champions son también élite, están acostumbrados a grandes ambientes y el factor campo les afecta menos.
+Europa League (gris claro) y Sin Europa (gris oscuro) son prácticamente idénticos en mediana y media, lo que sugiere que jugar Europa League no modifica la ventaja local respecto a no jugar Europa en absoluto.
+Champions tiene el outlier más negativo (-1), correspondiente probablemente a algún equipo grande en una temporada de crisis severa.
+
+La conclusión clave de este gráfico es que la ventaja local no escala con el prestigio de la competición europea, sino con la asimetría entre equipos y su familiaridad con el contexto europeo. La Conference, al reunir equipos y contextos más heterogéneos, genera el mayor factor campo de las tres competiciones.
+
+
+```{r h3_asistencia_x_europa, fig.width=11, fig.height=7}
+# Scatter: asistencia vs ventaja local, coloreado por presencia europea
+df %>%
+  filter(!is.na(asistencia_media), Temporada_label != "2020/21") %>%
+  mutate(grupo = case_when(
+    nivel_europa == "Champions League" & asistencia_media > median(asistencia_media, na.rm=TRUE) ~ "Champions + Público Alto",
+    nivel_europa == "Champions League"                                                            ~ "Champions + Público Bajo",
+    nivel_europa %in% c("Europa League","Conference League")                                      ~ "Europa/Conference",
+    asistencia_media > median(asistencia_media, na.rm=TRUE)                                      ~ "Sin Europa + Público Alto",
+    TRUE                                                                                          ~ "Sin Europa + Público Bajo"
+  )) %>%
+  ggplot(aes(x = asistencia_media, y = ventaja_ppg, color = grupo)) +
+  geom_point(alpha = 0.6, size = 2.5) +
+  geom_smooth(aes(group = grupo), method = "lm", se = FALSE, linewidth = 1) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey50") +
+  scale_x_continuous(labels = comma) +
+  scale_color_manual(values = c(
+    "Champions + Público Alto"  = "#00008B",
+    "Champions + Público Bajo"  = "#F0D060",
+    "Europa/Conference"         = "#C0C0C0",
+    "Sin Europa + Público Alto" = "#FF0000",
+    "Sin Europa + Público Bajo" = "#AAC4E0"
+  )) +
+  labs(
+    title    = "H3 — Asistencia vs ventaja local según presencia europea",
+    subtitle = "Excluye temporada COVID  |  Líneas de tendencia por grupo",
+    x        = "Asistencia media por partido en casa",
+    y        = "Ventaja local (Home PPG − Away PPG)",
+    color    = "Grupo"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(plot.title = element_text(face = "bold"), legend.position = "bottom")
+```
+Cruza las dos variables clave de la H3: asistencia media por partido en casa y ventaja local, pero ahora segmentando cada equipo-temporada en 5 grupos según la combinación de presencia europea y nivel de público (por encima o por debajo de la mediana de asistencia). Añade una línea de tendencia por grupo para ver si más asistencia se traduce en más ventaja local dentro de cada grupo.
+
+En cuanto a los resultados:
+Lo primero que llama la atención es la gran nube de puntos azules claros (Sin Europa + Público Bajo) en la zona izquierda, con mucha dispersión vertical. Son muchos equipos pero con poca asistencia y ventaja local muy variable, desde -0.5 hasta más de 1.5.
+Mirando las líneas de tendencia, que son lo más interpretable:
+
+Champions + Público Bajo (amarillo claro) tiene la pendiente positiva más pronunciada de todas: a medida que sube la asistencia dentro de este grupo, la ventaja local sube de forma clara. Es el grupo donde el público tiene más impacto relativo, probablemente porque estos equipos aún no han llenado su estadio y cada espectador adicional marca diferencia.
+Europa/Conference (gris) muestra también una pendiente positiva moderada, lo que es coherente con lo visto en el boxplot anterior sobre la Conference.
+Sin Europa + Público Alto (rojo) tiene la línea más plana de todas, prácticamente horizontal alrededor de 0.4, lo que sugiere que para estos equipos tener mucho público no les da más ventaja local conforme aumenta la asistencia.
+Champions + Público Alto (azul oscuro) tiene también una línea casi plana y estable, lo que indica que estos equipos ya han alcanzado un techo en el que más público no añade más ventaja local.
+Sin Europa + Público Bajo (azul claro) muestra una ligera pendiente negativa, lo que puede deberse a que en asistencias muy bajas conviven equipos con perfiles tácticos muy distintos.
+
+La conclusión es que la combinación Champions + público alto no genera una ventaja local superior de forma clara respecto a otros grupos. Las líneas convergen hacia valores similares en asistencias altas, y es curiosamente el grupo de Champions con público bajo donde más impacto tiene cada espectador adicional.
+
+
+
+```{r h3_test_estadistico}
+# ¿Tienen significativamente más ventaja local los equipos con Champions+público alto?
+g_champ_alto <- df %>%
+  filter(nivel_europa == "Champions League",
+         !is.na(asistencia_media),
+         asistencia_media > median(asistencia_media, na.rm=TRUE),
+         Temporada_label != "2020/21") %>%
+  pull(ventaja_ppg)
+
+g_sin_europa <- df %>%
+  filter(nivel_europa == "Sin Europa",
+         !is.na(asistencia_media),
+         Temporada_label != "2020/21") %>%
+  pull(ventaja_ppg)
+
+g_europa_bajo <- df %>%
+  filter(nivel_europa == "Champions League",
+         !is.na(asistencia_media),
+         asistencia_media <= median(asistencia_media, na.rm=TRUE),
+         Temporada_label != "2020/21") %>%
+  pull(ventaja_ppg)
+
+t1 <- t.test(g_champ_alto, g_sin_europa,  alternative = "greater")
+t2 <- t.test(g_champ_alto, g_europa_bajo, alternative = "greater")
+
+tibble(
+  Comparación                 = c("Champions+Alto vs Sin Europa",
+                                   "Champions+Alto vs Champions+Bajo público"),
+  `Media grupo A`             = c(round(mean(g_champ_alto), 3), round(mean(g_champ_alto), 3)),
+  `Media grupo B`             = c(round(mean(g_sin_europa), 3), round(mean(g_europa_bajo), 3)),
+  `Diferencia`                = c(round(mean(g_champ_alto)-mean(g_sin_europa), 3),
+                                   round(mean(g_champ_alto)-mean(g_europa_bajo), 3)),
+  `p-valor`                   = c(round(t1$p.value, 4), round(t2$p.value, 4)),
+  `Significativo (α=0.05)`    = c(t1$p.value < 0.05, t2$p.value < 0.05)
+) %>% kable(caption = "H3 — Test t: ¿La combinación Champions + público alto amplifica la ventaja local?")
+```
+
+Cuantifica estadísticamente lo que se intuía en los gráficos anteriores. Construye tres grupos: equipos de Champions con público alto, equipos sin Europa, y equipos de Champions con público bajo. Luego aplica dos tests t de una cola preguntando si el grupo Champions+Alto tiene significativamente más ventaja local que los otros dos.
+
+En cuanto a los resultados:
+Los resultados son contundentes en una dirección que va contra la hipótesis:
+
+Champions+Alto vs Sin Europa: la diferencia es apenas 0.027 PPG (0.42 vs 0.393) y el p-valor es 0.2418, muy por encima del umbral de 0.05. No significativo.
+Champions+Alto vs Champions+Bajo público: aquí el resultado es aún más llamativo, porque el grupo de Champions con menos público tiene de media 0.499 PPG, es decir, más ventaja local que el de Champions con público alto (0.42). La diferencia es de -0.079 a favor del grupo de público bajo, y el p-valor de 0.761 confirma que no hay significación estadística en ningún sentido.
+
+La conclusión es clara: la H3 se rechaza. La combinación de jugar Champions y tener mucho público no amplifica la ventaja local respecto a equipos sin Europa ni respecto a equipos de Champions con menos público. De hecho el dato más sorprendente es que los equipos de Champions con estadios menos llenos tienen más ventaja local que los de estadios llenos, lo que sugiere que los grandes clubes con aforos masivos juegan en un contexto donde el rival también está acostumbrado a esos ambientes, neutralizando el factor público.
+```{r h3_segmentacion_final, fig.width=10, fig.height=5}
+# Resumen visual por los 5 grupos
+df %>%
+  filter(!is.na(asistencia_media), Temporada_label != "2020/21") %>%
+  mutate(grupo = case_when(
+    nivel_europa == "Champions League" & asistencia_media > median(asistencia_media, na.rm=TRUE) ~ "Champions\n+ Público Alto",
+    nivel_europa == "Champions League"                                                            ~ "Champions\n+ Público Bajo",
+    nivel_europa %in% c("Europa League","Conference League")                                      ~ "Europa /\nConference",
+    asistencia_media > median(asistencia_media, na.rm=TRUE)                                      ~ "Sin Europa\n+ Público Alto",
+    TRUE                                                                                          ~ "Sin Europa\n+ Público Bajo"
+  )) %>%
+  group_by(grupo) %>%
+  summarise(
+    media   = mean(ventaja_ppg, na.rm=TRUE),
+    se      = sd(ventaja_ppg, na.rm=TRUE) / sqrt(n()),
+    n       = n()
+  ) %>%
+  mutate(grupo = fct_reorder(grupo, media, .desc = TRUE)) %>%
+  ggplot(aes(x = grupo, y = media, fill = grupo)) +
+  geom_col(alpha = 0.85, width = 0.6) +
+  geom_errorbar(aes(ymin = media - 1.96*se, ymax = media + 1.96*se),
+                width = 0.2, color = "grey30") +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  geom_text(aes(label = sprintf("%.3f\n(n=%d)", media, n)),
+            vjust = -0.5, size = 3.5, fontface = "bold") +
+  scale_fill_manual(values = c(
+    "Champions\n+ Público Alto"  = "#C8A400",
+    "Champions\n+ Público Bajo"  = "#F0D060",
+    "Europa /\nConference"       = "#C0C0C0",
+    "Sin Europa\n+ Público Alto" = "#034694",
+    "Sin Europa\n+ Público Bajo" = "#AAC4E0"
+  )) +
+  labs(
+    title    = "H3 — Ventaja local media por grupo (Champions × Público)",
+    subtitle = "Barras de error = IC 95%  |  Excluye temporada COVID",
+    x        = NULL, y = "Ventaja local media (PPG)",
+    fill     = NULL
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "none", plot.title = element_text(face = "bold"))
+```
+
+Resume visualmente los cinco grupos del análisis H3 en un gráfico de barras ordenado de mayor a menor ventaja local media. Cada barra muestra la media del grupo con su valor exacto y el número de equipos-temporada que lo componen (n). Las barras de error representan el intervalo de confianza al 95%, es decir, el rango donde se sitúa la media real con un 95% de probabilidad
+
+En cuanto a los resultados:
+El orden de las barras confirma y amplía lo que ya decía el test estadístico:
+
+Champions + Público Bajo (0.499, n=21) es el grupo con mayor ventaja local, pero con diferencia es el más pequeño (solo 21 observaciones) y tiene la barra de error más grande de todas, lo que significa que esa media es la menos fiable estadísticamente. Con tan pocos casos, cualquier temporada atípica distorsiona el resultado.
+Europa/Conference (0.427, n=128) ocupa el segundo lugar, coherente con lo que ya veíamos en el boxplot de la Conference, y con un intervalo de confianza razonablemente estrecho dado su tamaño muestral.
+Champions + Público Alto (0.420, n=152) es prácticamente idéntico al grupo anterior, lo que confirma que tener estadio lleno en Champions no da más ventaja local que jugar Europa o Conference.
+Sin Europa + Público Bajo (0.404, n=363) es el grupo más numeroso del análisis y su intervalo de confianza es el más estrecho, lo que lo hace el más robusto estadísticamente. Su media es similar a Champions+Alto, lo que es el dato más revelador del gráfico: un equipo sin Europa y con poco público tiene prácticamente la misma ventaja local que uno de Champions con estadio lleno.
+Sin Europa + Público Alto (0.370, n=175) es el grupo con menor ventaja local, otro resultado contraintuitivo que refuerza la conclusión general: tener mucho público no amplifica la ventaja local, y la combinación Europa+público tampoco.
+
+En conjunto este gráfico cierra la H3 de forma muy clara: la hipótesis se rechaza. La ventaja local no se amplifica por la combinación de Champions y público alto. Si acaso, los datos apuntan en dirección contraria: los equipos con menos público en Champions tienen más ventaja local, probablemente porque sus rivales europeos están menos acostumbrados a ese tipo de ambiente más íntimo e intenso que los grandes estadios de élite donde todo el mundo ya sabe lo que se va a encontrar.
+
+
+
+
+Coger estadística medias en competiciones europeas y ver si el estilo de juego es el mismo en europa, que en el global, o en casa que fuera.
+Calcular fila con las mismas variables, pero solo en casa y luego fuera de casa(del clustering de estilosd e juego). Luego ver a que cluster va cada una de esas filas.Analizar que equipos mantienen el estilo de juego y ver cuales cambian. Puede ser que al sacar la media, pero juegan muy diferente en casa que fuera.
+
+```{r}
+
+
+
+# ── Carga footystats ─────────────────────────────────────────────────────────
+fs_raw <- read_delim(
+  "bbdd_def/footystats_historico.csv",
+  delim = ",", show_col_types = FALSE
+)
+
+zscore <- function(x) (x - mean(x, na.rm = TRUE)) / sd(x, na.rm = TRUE)
+
+# ── Dataset con diferencias home/away y clasificación ────────────────────────
+df_estilo_venue <- fs_raw %>%
+  select(Liga, Temporada, Equipo,
+    pos_home   = `Possession AVG Home`,
+    pos_away   = `Possession AVG Away`,
+    xg_home    = `xG For / Match Home`,
+    xg_away    = `xG For / Match Away`,
+    goles_home = `Scored / Match Home`,
+    goles_away = `Scored / Match Away`,
+    xgc_home   = `xG Against / Match Home`,
+    xgc_away   = `xG Against / Match Away`,
+    cs_home    = `Clean Sheets % Home`,
+    cs_away    = `Clean Sheets % Away`,
+    conc_home  = `Conceded / Match Home`,
+    conc_away  = `Conceded / Match Away`
+  ) %>%
+  mutate(
+    pos_home  = as.numeric(str_remove(pos_home, "%")),
+    pos_away  = as.numeric(str_remove(pos_away, "%")),
+    across(-c(Liga, Temporada, Equipo, pos_home, pos_away), as.numeric),
+    diff_pos   = pos_home   - pos_away,
+    diff_xg    = xg_home    - xg_away,
+    diff_goles = goles_home - goles_away,
+    diff_xgc   = xgc_home   - xgc_away,
+    tipo = case_when(
+      diff_xg > 0.5  & diff_xgc < -0.3  ~ "Domina en casa",
+      diff_xg > 0.5  & diff_xgc >= -0.3 ~ "Ataca más en casa",
+      diff_xg <= 0.5 & diff_xg > 0      ~ "Ligera ventaja local",
+      diff_xg <= 0                       ~ "Sin ventaja o peor en casa"
+    )
+  )
+
+# ── Centroides del k-means del objetivo 1 ────────────────────────────────────
+centroides <- matrix(
+  c(-0.1178462, -0.02149849,  0.51430333,
+     0.9296192,  1.68347935,  0.06746453,
+     0.4499647,  0.30505152, -0.47616716,
+    -0.5368197, -0.79572562, -0.13108413),
+  nrow = 4, byrow = TRUE,
+  dimnames = list(
+    c("C1_Intensidad", "C2_Elite", "C3_Posesion", "C4_BloqueB"),
+    c("D1", "D2", "D3")
+  )
+)
+
+asignar_cluster <- function(d1, d2, d3, centroides) {
+  if (is.na(d1) | is.na(d2) | is.na(d3)) return(NA)
+  distancias <- apply(centroides, 1, function(c) {
+    sqrt((d1 - c[1])^2 + (d2 - c[2])^2 + (d3 - c[3])^2)
+  })
+  names(which.min(distancias))
+}
+
+# ── Asignación de clusters home/away ─────────────────────────────────────────
+df_clusters_venue <- df_estilo_venue %>%
+  group_by(Liga, Temporada) %>%
+  mutate(
+    d1_home = rowMeans(cbind(zscore(pos_home),  zscore(goles_home)), na.rm = TRUE),
+    d2_home = rowMeans(cbind(zscore(xg_home),   zscore(goles_home)), na.rm = TRUE),
+    d3_home = rowMeans(cbind(-zscore(xgc_home), zscore(cs_home), -zscore(conc_home)), na.rm = TRUE),
+    d1_away = rowMeans(cbind(zscore(pos_away),  zscore(goles_away)), na.rm = TRUE),
+    d2_away = rowMeans(cbind(zscore(xg_away),   zscore(goles_away)), na.rm = TRUE),
+    d3_away = rowMeans(cbind(-zscore(xgc_away), zscore(cs_away), -zscore(conc_away)), na.rm = TRUE)
+  ) %>%
+  ungroup() %>%
+  rowwise() %>%
+  mutate(
+    cluster_home = asignar_cluster(d1_home, d2_home, d3_home, centroides),
+    cluster_away = asignar_cluster(d1_away, d2_away, d3_away, centroides)
+  ) %>%
+  ungroup() %>%
+  mutate(cambia_cluster = cluster_home != cluster_away)
+
+# ── Resultados ────────────────────────────────────────────────────────────────
+df_clusters_venue %>%
+  filter(!is.na(cluster_home)) %>%
+  count(cambia_cluster)
+
+df_clusters_venue %>%
+  filter(!is.na(cluster_home)) %>%
+  select(Liga, Temporada, Equipo, cluster_home, cluster_away, cambia_cluster) %>%
+  View()
+sum(df_clusters_venue$cambia_cluster, na.rm = TRUE)
+
+
+
+library(kableExtra)
+
+clusters_global <- read_csv("bbdd_def/clusters_global.csv")
+
+
+equipo_map <- tribble(
+  ~nombre_largo,                      ~nombre_corto,
+  "FC Barcelona",                     "barcelona",
+  "Real Madrid CF",                   "real-madrid",
+  "Club Atlético de Madrid",          "atletico-madrid",
+  "Villarreal CF",                    "villarreal",
+  "Real Betis Balompié",              "real-betis",
+  "Real Club Celta de Vigo",          "celta-de-vigo",
+  "Reial Club Deportiu Espanyol",     "espanyol",
+  "Real Sociedad de Fútbol",          "real-sociedad",
+  "Athletic Club Bilbao",             "athletic-bilbao",
+  "CA Osasuna",                       "osasuna",
+  "Rayo Vallecano",                   "rayo-vallecano",
+  "Getafe Club de Fútbol",            "getafe",
+  "Girona FC",                        "girona-fc",
+  "Sevilla FC",                       "sevilla",
+  "Real Club Deportivo Mallorca",     "mallorca",
+  "Valencia CF",                      "valencia-cf",
+  "Deportivo Alavés",                 "Deportivo-Alaves",
+  "Elche CF",                         "elche",
+  "Levante UD",                       "Levante-Ud",
+  "Real Oviedo",                      "Real-Oviedo",
+  "Real Valladolid",                  "real-madrid",
+  "Arsenal FC",                       "arsenal-fc",
+  "Liverpool FC",                     "liverpool-fc",
+  "Manchester City FC",               "manchester-city",
+  "Manchester United FC",             "manchester-united",
+  "Chelsea FC",                       "chelsea",
+  "Tottenham Hotspur FC",             "tottenham-hotspur",
+  "Newcastle United FC",              "newcastle-united",
+  "Aston Villa FC",                   "aston-villa",
+  "Brighton & Hove Albion FC",        "brighton-and-hove-albion",
+  "Brentford FC",                     "brentford",
+  "Fulham FC",                        "fulham",
+  "Crystal Palace FC",                "crystal-palace",
+  "Everton FC",                       "everton-fc",
+  "Nottingham Forest FC",             "nottingham-forrest",
+  "West Ham United FC",               "west-ham-united",
+  "Wolverhampton Wanderers FC",       "wolverhampton-wanderers",
+  "Burnley FC",                       "FC-Burnley",
+  "Leeds United FC",                  "leeds-united",
+  "Ipswich Town FC",                  "arsenal-fc",
+  "Sunderland AFC",                   "Afc-Sunderland",
+  "Leicester City FC",                "brentford",
+  "Southampton FC",                   "west-ham-united",
+  "FC Bayern München",                "bayern-munich",
+  "BVB 09 Borussia Dortmund",         "borussia-dortmund",
+  "Bayer 04 Leverkusen",              "bayer-04-leverkusen",
+  "Rasen Ballsport Leipzig",          "rb-leipzig",
+  "Eintracht Frankfurt",              "eintracht-frankfurt",
+  "VfB Stuttgart 1893",               "vfb-stuttgart",
+  "SC Freiburg",                      "sc-freiburg",
+  "TSG 1899 Hoffenheim",              "tsg-1899-hoffenheim",
+  "Borussia VfL Mönchengladbach",     "borussia-monchengladbach",
+  "FC Augsburg",                      "augsburg",
+  "1. FSV Mainz 05",                  "fsv-mainz-05",
+  "VfL Wolfsburg",                    "vfl-wolfsburg",
+  "SV Werder Bremen",                 "werder-bremen",
+  "1. FC Union Berlin",               "union-berlin",
+  "1. FC Heidenheim 1846",            "1.FC-Heidenheim-1846",
+  "1. FC Köln",                       "koln",
+  "Hamburger SV",                     "Hamburger-Sv",
+  "Kieler SV Holstein 1900",          "augsburg",
+  "VfL Bochum 1848",                  "augsburg",
+  "FC St. Pauli",                     "Fc-St.-Pauli",
+  "FC Internazionale Milano",         "internazionale",
+  "Juventus FC",                      "juventus",
+  "SSC Napoli",                       "napoli",
+  "AC Milan",                         "ac-milan",
+  "AS Roma",                          "as-roma",
+  "SS Lazio",                         "s.s.-lazio",
+  "Atalanta Bergamasca Calcio",       "atalanta",
+  "ACF Fiorentina",                   "acf-fiorentina",
+  "Bologna FC 1909",                  "bologna-fc-1909",
+  "Torino FC",                        "torino-fc",
+  "Udinese Calcio",                   "udinese",
+  "Cagliari Calcio",                  "cagliari-calcio",
+  "Hellas Verona FC",                 "hellas-verona",
+  "US Lecce",                         "lecce",
+  "US Sassuolo Calcio",               "u.s.-sassuolo",
+  "Genoa CFC",                        "Genua-CFC",
+  "US Cremonese",                     "cremonese",
+  "Parma Calcio 1913",                "Parma-Calcio-1913",
+  "SS Monza 1912",                    "augsburg",
+  "Venezia FC",                       "augsburg",
+  "Empoli FC",                        "augsburg",
+  "Paris Saint-Germain FC",           "paris-saint-germain",
+  "Olympique de Marseille",           "olympique-de-marseille",
+  "Olympique Lyonnais",               "olympique-lyonnais",
+  "Lille OSC Métropole",              "losc-lille",
+  "AS Monaco FC",                     "monaco",
+  "RC Strasbourg Alsace",             "rc-strasbourg",
+  "OGC Nice Côte d'Azur",            "nice",
+  "Stade Rennais FC",                 "stade-rennais",
+  "Toulouse FC",                      "toulouse",
+  "Racing Club de Lens",              "lens",
+  "Auxerre",                          "auxerre",
+  "Stade Brestois 29",                "brest",
+  "Angers SCO",                       "angers-sco",
+  "FC Lorient",                       "lorient",
+  "FC Metz",                          "FC-Metz",
+  "Paris FC",                         "Paris-Fc",
+  "Le Havre AC",                      "Le-Havre-AC",
+  "Montpellier HSC",                  "monaco",
+  "AC Pisa 1909",                     "Pisa-Sporting-Club",
+  "Calcio Como",                      "Como-1907",
+  "UD Las Palmas",                    "getafe",
+  "CD Leganés",                       "getafe",
+  "Stade de Reims",                   "lens"
+)
+
+df_clusters_venue <- df_clusters_venue %>%
+  mutate(
+    Liga = case_when(
+      Liga == "la-liga"        ~ "LaLiga",
+      Liga == "premier-league" ~ "Premier League",
+      Liga == "bundesliga"     ~ "Bundesliga",
+      Liga == "serie-a"        ~ "Serie A",
+      Liga == "ligue-1"        ~ "Ligue 1"
+    ),
+    Temporada = case_when(
+      Temporada == "2024/25" ~ "2024/2025",
+      Temporada == "2025/26" ~ "2025/2026",
+      TRUE ~ Temporada
+    )
+  )
+
+df_clusters_venue <- df_clusters_venue %>%
+  left_join(equipo_map, by = c("Equipo" = "nombre_largo")) %>%
+  left_join(clusters_global, by = c("nombre_corto" = "Equipo", "Liga", "Temporada")) %>%
+  mutate(cluster_global = factor(cluster_km)) %>%
+  select(-cluster_km, -nombre_corto)
+
+df_clusters_venue %>%
+  filter(!is.na(cluster_global)) %>%
+  nrow()
+
+df_clusters_venue %>%
+  filter(!is.na(cluster_global)) %>%
+  select(Liga, Temporada, Equipo, cluster_global, cluster_home, cluster_away, cambia_cluster) %>%
+  arrange(Liga, Temporada, Equipo) %>%
+  kable() %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE)
+
+
+```
+
+  Para estudiar si los equipos mantienen su estilo de juego independientemente del contexto (local o visitante), construimos versiones simplificadas de las dimensiones del clustering separadas por venue. Dado que footystats_historico.csv no contiene todas las variables originales del Objetivo 1, aproximamos tres de las cinco dimensiones con las variables disponibles: D1 (posesión y goles como proxy del volumen de juego), D2 (xG y goles como proxy del ataque) y D3 (xG encajado, porterías a cero y goles concedidos como proxy de la solidez defensiva). Las dimensiones D4 (riesgo y pérdidas de balón) y D5 (fase táctica) no tienen equivalentes en footystats y quedan fuera del análisis. Para cada equipo-temporada se calculan seis scores: uno por dimensión en casa y otro fuera, aplicando z-score dentro de cada liga y temporada.Para asignar un cluster a cada perfil de casa y fuera, se utilizan los centroides exactos del k-means del Objetivo 1. Se calcula la distancia euclídea entre el perfil del equipo en las tres dimensiones disponibles y cada centroide, asignando el cluster más cercano. Esta asignación es orientativa dado que solo se usan tres de las cinco dimensiones originales.Finalmente, antes de cruzar los clusters globales del Objetivo 1 con los datos de footystats, se homogenizan los nombres de liga, temporada y equipo entre ambas fuentes mediante un diccionario de equivalencias.
+  
+  En cuanto a la tabla resultante, la tabla muestra para cada equipo-temporada su cluster global (estilo de juego general calculado en el Objetivo 1), su cluster en casa, su cluster fuera, y si hay cambio entre ambos contextos.
+
+
+  De los 184 equipos-temporada con cluster global disponible, la mayoría cambian de cluster entre casa y fuera, lo que indica que el estilo de juego sí se ve afectado por el contexto. Esto es coherente con los resultados de las hipótesis anteriores: jugar en casa o fuera no es indiferente tácticamente.
+
+  Los equipos que mantienen el mismo cluster en los tres contextos son los que tienen una identidad táctica más sólida e independiente del venue:
+
+        -FC Barcelona (C2_Elite en global, home y away) — Es el ejemplo más claro de consistencia absoluta. Tanto en casa como fuera domina con posesión y              ataque, lo que refleja su capacidad de imponer su juego en cualquier campo.
+        -Real Madrid CF (C2_Elite en global, home y away) — Igual que el Barcelona, mantiene su perfil de élite ofensiva independientemente del contexto.
+        -Liverpool FC y Manchester City FC — Ambos en C2_Elite en los tres contextos, confirmando que los grandes de la Premier también tienen una identidad            muy consolidada.
+        -FC Internazionale Milano y Paris Saint-Germain FC — Mantienen C2_Elite en ambos contextos, coherente con su dominio en sus respectivas ligas.
+        -Athletic Club Bilbao y Rayo Vallecano — Mantienen C1_Intensidad en casa y fuera, reflejando que su estilo presionante e intenso es una seña de                 identidad que no depende del campo.
+        -FC Bayern München — C2_Elite consistente en ambas temporadas y en ambos contextos, el equipo más dominante de la Bundesliga.
+
+
+  Los equipos con mayor discrepancia entre su cluster global y sus clusters de casa y fuera son los más interesantes tácticamente:
+
+        -Juventus FC (C2_Elite global, C2_Elite en casa pero C1_Intensidad fuera en 2024/25) — Cuando juega fuera pierde su perfil dominante y se convierte en          un equipo más intenso y vertical, lo que sugiere que su dominio depende mucho del factor campo.
+        -Atalanta Bergamasca Calcio (C2_Elite global, C2_Elite en casa pero C3_Posesion fuera) — Fuera de casa pierde verticalidad y se vuelve más posesional           pero menos peligroso.
+        -Bayer 04 Leverkusen (C3_Posesion global, C2_Elite en casa pero C1_Intensidad fuera) — En casa eleva su nivel hasta la élite pero fuera se convierte en          un equipo de transiciones, lo que refleja su doble cara táctica.
+        -Atletico de Madrid (C3_Posesion global en 24/25, C2_Elite en casa pero C1_Intensidad fuera) — El Atlético en casa propone más y genera más peligro,            pero fuera adopta un perfil más intenso y defensivo, coherente con su conocida dualidad táctica.
+        -VfL Wolfsburg (C4_BloqueB global, C3_Posesion en casa pero C1_Intensidad fuera) — Un equipo que en casa intenta proponer pero fuera se repliega                completamente.
+
+
+  Se observa un patrón claro: los equipos del C2_Elite (élite ofensiva) son los más consistentes, manteniendo su perfil en ambos contextos. Tiene sentido porque son equipos con tanta calidad que pueden imponer su juego independientemente del venue. En cambio, los equipos del C1_Intensidad y C3_Posesion son los más variables: en casa tienden a subir hacia C2_Elite y fuera caen hacia C4_BloqueB, lo que indica que su estilo depende más del contexto. Los equipos del C4_BloqueB son también bastante consistentes pero por el motivo contrario: simplemente no tienen recursos para cambiar su juego en ningún contexto.
+  
+  
+  Si observamos los equipos que tienen un cambio en cuanto a fuera y en casa, cogiendo la temporada 2024/25, y observamos la clasificación de estos equipos en sus respectivas ligas, observamos que no tiene influencia ese cambio en su posición, ya que por ejemplo en la liga española hay un cambio que es el Atlético de Madrid, que quedó tercero, en cambio, también tenemos el Alavés que quedó más por abajo, también pasa en la Bundesliga por ejemplo donde el leverkusen o el Dortmund cambian, los cuales quedan por arriba en la clasificación, pero tenemos el Wolfsburg que queda más abajo. Es decir, está repartido. Lo que si se ve es el tipo de cambio.En unos de los ejemplos que hemos visto, el del Atlético de Madrid que quedó tercero pasa de élite en casa a intensidad fuera, es decir son estilos de juego diferentes, uno más dominador en casa lo que tiene sentido, pero fuera meten intensidad y es un estilo que tiene sentido que lo tenga un equipo grande. Sin embargo, de equipos más abajo en la tabla, el Valencia por ejemplo, pasa de intensidad en casa, lo que tiene sentido, ya que juegan con su afición y juegan más fuerte, y fuera de casa pasan a bloque bajo, siendo dominados. Por lo tanto, el que cambie no tiene que ver con la clasificación, pero en muchos equipos si que tiene que ver la clasificación con la manera en que cambia su estilo de juego.
+  
+  El análisis de los cambios de cluster revela un patrón claro y consistente: los equipos tienden a bajar de nivel táctico cuando juegan fuera de casa. Los dos cambios más frecuentes son de C1_Intensidad a C4_BloqueB (8 equipos) y de C2_Elite a C1_Intensidad (otros 8), lo que indica que incluso los equipos más dominantes en casa moderan su propuesta cuando juegan como visitantes. En conjunto, la gran mayoría de movimientos son descendentes en la jerarquía táctica, desde estilos más activos y dominantes hacia perfiles más reactivos y contenidos. Solo 8 equipos muestran un movimiento ascendente fuera de casa, pasando de C1_Intensidad a C3_Posesion o C2_Elite, lo que sugiere que algunos equipos de perfil intenso se liberan tácticamente cuando juegan sin la presión del campo propio. Este patrón es coherente con la ventaja local demostrada en las hipótesis anteriores: jugar en casa no solo da más puntos, sino que también permite a los equipos expresar mejor su identidad táctica.
+
+
+
+# Objetivo 3: Análisis y Valoración de jugadores
+
+## Limpieza
+
+
+-   `tidyverse`: Conjunto de paquetes para manipular datos, leer CSVs, aplicar funciones a vectores y trabajar con texto.
+
+-   `stringi`: Utilidades avanzadas de texto, comoquitar acentos al normalizar nombres de jugadores y equipos.
+
+-   `stringdist`: Calcula distancias entre cadenas de texto. Es la base del *fuzzy matching* que nos permite emparejar nombres parecidos pero no idénticos entre los dos datasets.
+
+\-`knitr`: Permite generar informes dinámicos entrelazando código ejecutable y sus resultados directamente dentro de documentos de texto
+
+```{r}
+library(tidyverse)
+library(stringi)
+library(stringdist)
+library(knitr)
+```
+
+### Carga del CSV principal
+
+```{r}
+df_raw <- read_csv("fotmob_output/totes_les_lligues.csv",
+                   locale = locale(encoding = "UTF-8"),
+                   show_col_types = FALSE)
+
+cat(nrow(df_raw), "jugadores,", ncol(df_raw), "columnas")
+```
+
+### Eliminación de columnas duplicadas
+
+El CSV original tenía varias columnas que medían exactamente lo mismo bajo nombres distintos. Por ejemplo, `Stat_Goals` y `Shooting_Goals` contienen los goles del jugador, pero la versión `Stat_` más valores faltantes.
+
+Para evitar redundancia, eliminamos esta lista de columnas:
+
+```{r}
+cols_a_eliminar <- c(
+  "Distribution_Accurate long balls", "Distribution_Accurate passes",
+  "Distribution_Assists",             "Distribution_Chances created",
+  "Distribution_Long ball accuracy",  "Distribution_Pass accuracy",
+  "Distribution_xA",
+  "Stat_Assists", "Stat_Clean sheets", "Stat_Goals",
+  "Stat_Goals conceded", "Stat_Red cards", "Stat_Yellow cards",
+  "Goalkeeping_Penalties conceded", "Goalkeeping_Clean sheets"
+)
+
+df_raw <- df_raw %>% select(-all_of(cols_a_eliminar))
+```
+
+### Normalización de los nombres de columnas
+
+Los nombres originales tenían prefijos de categoría (`Shooting_Goals`, `Defending_Tackles`...), espacios en blanco y mayúsculas.
+
+Por tanto, definimos una función que aplica las siguientes reglas a cada nombre:
+
+-   Si empieza por `_`, simplemente le quita el guion bajo inicial.
+-   Si es la columna `Jugador`, la pasa a `jugador` en minúsculas.
+-   Para el resto, elimina el prefijo de categoría (todo lo que va antes del primer `_`), pasa a minúsculas, sustituye espacios por `_` y limpia caracteres especiales.
+
+```{r}
+nuevo_nombre <- function(x) {
+  if (startsWith(x, "_"))  return(sub("^_", "", x))
+  if (x == "Jugador")      return("jugador")
+  
+  sin_prefijo <- sub("^[^_]+_", "", x)         # quita prefijo de categoría
+  n <- tolower(sin_prefijo)                    # a minúsculas
+  n <- gsub(" ", "_", n)                       # espacios → _
+  n <- gsub("[^a-z0-9_%]", "", n)              # quita caracteres raros
+  n <- gsub("_+", "_", n)                      # _ duplicados → uno solo
+  n <- gsub("^_|_$", "", n)                    # quita _ al inicio/final
+  n
+}
+
+names(df_raw) <- sapply(names(df_raw), nuevo_nombre)
+
+cat("Tras limpieza de columnas:", ncol(df_raw), "cols\n")
+```
+
+### Cambios de formato en las columnas
+
+Varias columnas venían en formato de texto y necesitábamos convertirlas a un formato manejable:
+
+-   **Posición:** llegaba como un diccionario de Python tipo `{'key': 'defender_long', 'fallback': 'Defender'}`. Con una expresión regular extraemos solo el valor del campo `fallback`, que es la posición (`Defender`, `Midfielder`, `Attacker`, `Keeper`).
+
+-   **Valor de mercado:** llegaba como cadenas tipo `"€31.5m"` o `"€150k"`. La función `case_when()` distingue tres casos: si termina en `m` lo multiplica por un millón, si termina en `k` por mil, y si no, lo deja como número.
+
+-   **Altura, edad:** quitamos el sufijo `" cm"` y forzamos a numérico. `suppressWarnings()` evita los avisos cuando alguna celda no se pueda convertir y se quede como `NA`.
+
+-   **Pie, país:** se renombran sin transformación, solo para tener nombres limpios.
+
+Al final del bloque eliminamos las columnas originales (ya transformadas) y otras que no usaremos.
+
+```{r parseo-campos}
+df <- df_raw %>%
+  mutate(
+    posicion = str_extract(posicio, "(?<='fallback': ')[^']+"),
+    
+    market_value_eur = case_when(
+      str_detect(market_value, "m$") ~
+        as.numeric(str_replace_all(market_value, "[€m]", "")) * 1e6,
+      str_detect(market_value, "k$") ~
+        as.numeric(str_replace_all(market_value, "[€k]", "")) * 1e3,
+      TRUE ~ suppressWarnings(as.numeric(str_replace(market_value, "€", "")))
+    ),
+    
+    altura_cm = suppressWarnings(as.numeric(str_replace(height, " cm", ""))),
+    edad      = suppressWarnings(as.numeric(age)),
+    
+    pie  = preferred_foot,
+    pais = country
+  ) %>%
+  select(-posicio, -market_value, -height, -age,
+         -preferred_foot, -country, -contract_end, -shirt)
+
+```
+
+### Filtrado por minutos jugados
+
+Los jugadores que han disputado muy pocos minutos generan estadísticas poco representativas. Por ejemplo, un jugador con 30 minutos puede tener un valor de "goles por 90 minutos" engañosamente alto. Para evitar este ruido, filtramos a quienes han jugado al menos **900 minutos**, equivalente a 10 partidos completos.
+
+Tras el filtro, mostramos cuántos jugadores quedan separando entre porteros y jugadores de campo, ya que los analizaremos por separado más adelante.
+
+```{r}
+UMBRAL_MINUTOS <- 900  
+
+df_filt <- df %>% filter(minutes_played >= UMBRAL_MINUTOS)
+
+cat("\nTras filtro >=", UMBRAL_MINUTOS, "min: ", nrow(df_filt), "\n")
+cat("  Porteros:", sum(df_filt$posicion == "Keeper", na.rm = TRUE), "\n")
+cat("  Campo:   ", sum(df_filt$posicion != "Keeper", na.rm = TRUE), "\n")
+```
+
+### Normalización a per-90 minutos
+
+Las estadísticas originales son **totales acumulados** durante toda la temporada, lo cual es un problema, ya que los jugadores con más minutos tendrán generalmente un mayor número de estadísticas en cada variable. Para comparar a los jugadores de forma justa, todas las variables de conteo se transforman a su valor **por cada 90 minutos jugados** (un partido completo).
+
+Las variables que ya son ratios o porcentajes no se tocan, puesto que ya son comparables de esta forma.
+
+Definimos dos listas de variables a normalizar: una para jugadores de campo y otra para porteros. La función `normalizar_p90()` recorre cada variable de la lista, calcula el factor `minutos / 90` y crea una nueva columna con el sufijo `_p90`.
+
+```{r}
+vars_conteo_campo <- c(
+  "goals", "shots", "shots_on_target", "headed_shots",
+  "xg", "xg_excl_penalty", "xgot", "penalty_goals",
+  "assists", "chances_created", "big_chances_created",
+  "accurate_passes", "accurate_long_balls", "successful_crosses", "xa",
+  "aerials_won", "dispossessed", "dribbles", "duels_won", "fouls_won",
+  "touches", "touches_in_opposition_box",
+  "blocked_scoring_attempt", "clearances", "defensive_actions",
+  "dribbled_past", "fouls_committed", "interceptions",
+  "possession_won_final_3rd", "recoveries", "tackles",
+  "yellow_cards", "red_cards"
+)
+
+vars_conteo_gk <- c(
+  "saves", "goals_conceded", "goals_prevented", "high_claims",
+  "penalty_saves", "error_led_to_goal", "acted_as_sweeper",
+  "clean_sheets", "xg_against_while_on_pitch"
+)
+
+normalizar_p90 <- function(df, cols) {
+  factor <- df$minutes_played / 90
+  for (c in cols) {
+    if (c %in% names(df)) df[[paste0(c, "_p90")]] <- df[[c]] / factor
+  }
+  df
+}
+
+df_filt <- df_filt %>%
+  normalizar_p90(vars_conteo_campo) %>%
+  normalizar_p90(vars_conteo_gk)
+```
+
+### Separación de porteros y jugadores de campo
+
+Separamos a los porteros y a los jugadores de campo en **dos datasets**, que analizaremos por separado, cada uno con sus variables relevantes:
+
+-   `df_campo`: Jugadores de campo con variables ofensivas, de creación, pase, regate, defensa y duelos.
+-   `df_porteros`: Porteros con variables específicas (paradas, goles evitados, juego con los pies).
+
+En cada dataset conservamos los identificadores básicos (jugador, equipo, liga, posición), las variables de perfil (edad, altura, pie, país), el valor de mercado y las estadísticas medidas por 90 minutos.
+
+```{r}
+# Variables per-90 que existen en el dataframe
+cols_p90_campo <- paste0(vars_conteo_campo, "_p90")
+cols_p90_campo <- cols_p90_campo[cols_p90_campo %in% names(df_filt)]
+
+cols_p90_gk <- paste0(vars_conteo_gk, "_p90")
+cols_p90_gk <- cols_p90_gk[cols_p90_gk %in% names(df_filt)]
+
+# Variables que son ratios o % 
+vars_ratio_campo <- c("pass_accuracy", "long_ball_accuracy", "cross_accuracy",
+                      "aerials_won_%", "dribbles_success_rate",
+                      "duels_won_%", "rating")
+vars_ratio_campo <- vars_ratio_campo[vars_ratio_campo %in% names(df_filt)]
+
+vars_ratio_gk <- c("save_percentage", "penalty_save_%", "pass_accuracy",
+                   "long_ball_accuracy", "rating")
+vars_ratio_gk <- vars_ratio_gk[vars_ratio_gk %in% names(df_filt)]
+
+# Dataset de jugadores de campo
+df_campo <- df_filt %>%
+  filter(posicion != "Keeper") %>%
+  select(jugador, equip, lliga, posicion,
+         edad, altura_cm, pie, pais, market_value_eur,
+         minutes_played,
+         all_of(cols_p90_campo),
+         all_of(vars_ratio_campo))
+
+# Dataset de porteros
+df_porteros <- df_filt %>%
+  filter(posicion == "Keeper") %>%
+  select(jugador, equip, lliga, posicion,
+         edad, altura_cm, pie, pais, market_value_eur,
+         minutes_played,
+         all_of(cols_p90_gk),
+         all_of(vars_ratio_gk))
+
+cat("  df_campo:   ", nrow(df_campo), "jugadores x", ncol(df_campo), "cols\n")
+cat("  df_porteros:", nrow(df_porteros), "jugadores x", ncol(df_porteros), "cols\n")
+```
+
+### Carga y preparación de los salarios desde FBref
+
+El dataset principal no incluye salarios, pero sí los tenemos en otro CSV procedente de FBref. Debemos cargar ese fichero y prepararlo para emparejarlo con los jugadores. Para ello:
+
+1.  **Filtramos por la temporada actual** (`2025-2026`).
+2.  **Limpiamos el nombre del equipo:** en FBref viene como el nombre, seguido de la liga a la que pertenece entre paréntesis.
+3.  **Convertimos los salarios a numéricos**
+4.  **Resolvemos jugadores traspasados:** un jugador que ha cambiado de equipo a mitad de temporada aparece varias veces. Nos quedamos con el registro donde haya jugado más minutos.
+5.  **Limpiamos salarios cero:** Esto significa que el dato no está disponible", así que lo convertimos en `NA`.
+6.  **Filtramos** solo los que tienen salario conocido para no arrastrar `NA` durante el merge.
+
+```{r}
+df_fbref <- read_delim("bbdd_def/players_stats.csv",
+                       delim = ";",
+                       locale = locale(encoding = "UTF-8"),
+                       show_col_types = FALSE,
+                       name_repair = "unique") %>%
+  filter(Season == "2025-2026") %>%
+  mutate(
+    # Limpiar nombre de equipo
+    equipo_clean    = str_trim(str_replace(Team, "\\s*\\(.+\\)", "")),
+    
+    # Forzar tipo numérico en salarios 
+    salario_semanal = suppressWarnings(as.numeric(as.character(`Weekly Wages`))),
+    salario_anual   = suppressWarnings(as.numeric(as.character(`Annual Wages`))),
+    
+    # Minutos como numérico 
+    Min_num         = suppressWarnings(as.numeric(str_replace(Min, ",", "")))
+  ) %>%
+  
+  # Si un jugador tiene varios registros, nos quedamos con el de más minutos
+  group_by(Player, Season) %>%
+  slice_max(Min_num, n = 1, with_ties = FALSE) %>%
+  ungroup() %>%
+  select(Player, equipo_clean, salario_semanal, salario_anual) %>%
+  mutate(
+    
+    # 0 en FBref = dato no disponible → NA
+    salario_semanal = ifelse(salario_semanal == 0, NA_real_, salario_semanal),
+    salario_anual   = ifelse(salario_anual   == 0, NA_real_, salario_anual)
+  ) %>%
+  filter(!is.na(salario_semanal))
+
+cat("\nJugadores con salario:", nrow(df_fbref), "\n")
+```
+
+### Unificación de nombres de equipos
+
+Para emparejar jugadores entre los dos datasets necesitamos que coincidan no solo los nombres de los jugadores, sino también el equipo en el que juegan. FBref y nuestro dataset principal usan **nombres distintos para algunos equipos**.
+
+Por tanto, definimos un **diccionario de equivalencias** con los casos problemáticos. La función `unificar_equipo()` toma un nombre del dataset principal y, si está en el diccionario, lo traduce al nombre que usa FBref. Si no está, lo deja tal cual.
+
+Esta unificación garantiza que solo busquemos parecidos de nombre **dentro del mismo equipo**, evitando falsos positivos entre jugadores de diferentes clubes con nombres parecidos.
+
+```{r}
+mapa_equipos <- c(
+  "Atletico Madrid"          = "Atlético Madrid",
+  "Deportivo Alaves"         = "Alavés",
+  "1. FC Köln"               = "Köln",
+  "AFC Bournemouth"          = "Bournemouth",
+  "Bayer Leverkusen"         = "Leverkusen",
+  "Bayern München"           = "Bayern Munich",
+  "Borussia Dortmund"        = "Dortmund",
+  "Borussia Mönchengladbach" = "Mönchengladbach",
+  "FC Heidenheim"            = "Heidenheim",
+  "Inter"                    = "Internazionale",
+  "Real Oviedo"              = "Oviedo",
+  "St. Pauli"                = "St Pauli",
+  "VfB Stuttgart"            = "Stuttgart"
+)
+
+unificar_equipo <- function(x) {
+  ifelse(x %in% names(mapa_equipos), unname(mapa_equipos[x]), x)
+}
+```
+
+### Búsqueda del salario por jugador
+
+El emparejamiento por nombre exacto fallaría en muchos casos. Para resolverlo usamos **fuzzy matching**: calculamos qué tan parecidos son dos nombres y aceptamos el match si superan un umbral.
+
+Lo hacemos en dos pasos:
+
+**1. Normalizador de nombres.** La función `norm_name()` deja todos los nombres en una forma comparable: sin acentos , en minúsculas, sin puntuación y sin espacios extra.
+
+**2. Buscador de salario.** Para cada jugador del dataset principal, la función `buscar_salario()`:
+
+-   Traduce el nombre del equipo al estándar de FBref con `unificar_equipo()`.
+-   Filtra los **candidatos del mismo equipo** en FBref.
+-   Calcula la **similitud Jaro-Winkler** entre el nombre buscado y cada candidato. Esta métrica devuelve un valor entre 0 y 1, y está pensada precisamente para nombres propios.
+-   Si la mejor similitud supera el **umbral de 0.80**, acepta el match y devuelve el salario; si no, devuelve `NA`.
+
+El resultado es un *tibble* con cuatro columnas: el salario semanal, el anual, el nombre con el que hizo match (para auditar) y la similitud obtenida.
+
+```{r}
+# Normalizador de nombres
+norm_name <- function(x) {
+  x %>%
+    stri_trans_general("Latin-ASCII") %>%  
+    tolower() %>%                           
+    str_replace_all("[^a-z0-9 ]", "") %>%  
+    str_replace_all("\\s+", " ") %>%       
+    str_trim()                    
+}
+
+# Buscador de salario para un jugador
+buscar_salario <- function(nombre, equipo, umbral = 0.80) {
+  equipo_fbref <- unificar_equipo(equipo)
+  nombre_norm  <- norm_name(nombre)
+  
+  # Candidatos del mismo equipo en FBref
+  candidatos <- df_fbref %>% filter(equipo_clean == equipo_fbref)
+  
+  if (nrow(candidatos) == 0) {
+    return(tibble(salario_semanal = NA_real_,
+                  salario_anual   = NA_real_,
+                  match_name      = NA_character_,
+                  similitud       = NA_real_))
+  }
+  
+  # Similitud Jaro-Winkler con cada candidato
+  sims      <- 1 - stringdist(nombre_norm, norm_name(candidatos$Player),
+                              method = "jw")
+  idx_mejor <- which.max(sims)
+  sim_mejor <- sims[idx_mejor]
+  
+  # Aceptar match solo si supera el umbral
+  if (sim_mejor >= umbral) {
+    tibble(salario_semanal = candidatos$salario_semanal[idx_mejor],
+           salario_anual   = candidatos$salario_anual[idx_mejor],
+           match_name      = candidatos$Player[idx_mejor],
+           similitud       = sim_mejor)
+  } else {
+    tibble(salario_semanal = NA_real_,
+           salario_anual   = NA_real_,
+           match_name      = NA_character_,
+           similitud       = sim_mejor)
+  }
+}
+```
+
+### Aplicación del matching a ambos datasets
+
+Tenemos la función `buscar_salario()` que opera sobre un solo jugador. Para aplicarla a las 1.341 filas de `df_campo` y las 121 de `df_porteros`, definimos `hacer_matching()`, que recorre cada fila del dataframe y llama a `buscar_salario()` con su nombre y equipo.
+
+Internamente usamos `purrr::map2_dfr()`, que recibe dos vectores en paralelo (nombre y equipo) y aplica una función a cada par. El sufijo `_dfr` indica que devuelve los resultados combinados en un dataframe. Después, con `bind_cols()` pegamos al dataset original las cuatro columnas que devuelve `buscar_salario()`:
+
+-   `salario_semanal` y `salario_anual`: la información económica que queríamos recuperar.
+-   `match_name` y `similitud`: dos columnas que nos sirven para verificar que el matching ha funcionado bien. Una vez validado el merge, estas dos columnas auxiliares se descartan más adelante.
+
+```{r}
+hacer_matching <- function(df, umbral = 0.80) {
+  cat("  Matching", nrow(df), "jugadores...\n")
+  resultados <- purrr::map2_dfr(df$jugador, df$equip,
+                                ~ buscar_salario(.x, .y, umbral))
+  bind_cols(df, resultados)
+}
+
+df_campo    <- hacer_matching(df_campo,    umbral = 0.80)
+df_porteros <- hacer_matching(df_porteros, umbral = 0.80)
+```
+
+### Diagnóstico del matching
+
+Antes de seguir, conviene comprobar cómo ha ido el emparejamiento. Hacemos tres comprobaciones:
+
+**1. Cobertura general**
+
+**2. Matches dudosos** que conviene revisar uno a uno por si hay falsos positivos.
+
+**3. Jugadores sin salario**, lo cual nos sirve para entender si hay muchos casos recuperables y valorar añadir entradas manuales al diccionario de equipos.
+
+```{r}
+cat(sprintf("Campo    — con salario: %d / %d (%.0f%%)\n",
+            sum(!is.na(df_campo$salario_semanal)), nrow(df_campo),
+            mean(!is.na(df_campo$salario_semanal)) * 100))
+cat(sprintf("Porteros — con salario: %d / %d (%.0f%%)\n",
+            sum(!is.na(df_porteros$salario_semanal)), nrow(df_porteros),
+            mean(!is.na(df_porteros$salario_semanal)) * 100))
+
+cat("\n=== MATCHES DUDOSOS (similitud 0.80-0.2) ===\n")
+df_campo %>%
+  filter(!is.na(match_name), similitud >= 0.80, similitud < 0.92) %>%
+  select(jugador, equip, match_name, similitud) %>%
+  arrange(similitud) %>%
+  print(n = 30)
+
+cat("\n=== JUGADORES SIN SALARIO (primeros 20) ===\n")
+df_campo %>%
+  filter(is.na(salario_semanal)) %>%
+  select(jugador, equip, similitud) %>%
+  arrange(desc(similitud)) %>%
+  head(20) %>%
+  print(n = 20)
+```
+
+### Corrección de falsos positivos
+
+El diagnóstico anterior reveló tres casos en los que el matching emparejó a personas distintas porque sus nombres se parecían lo suficiente:
+
+-   **Emiliano Buendía** (Aston Villa) emparejado con **Emiliano Martínez**
+-   **Gabriel** (Arsenal) emparejado con **Gabriel Jesus**.
+
+Definimos los falsos positivos en una tabla y la función `limpiar_falsos_positivos()` recorre cada fila del dataset: si coinciden las tres claves (jugador, equipo y nombre del match incorrecto), pone a `NA` las cuatro columnas relacionadas con el salario.
+
+```{r}
+falsos_positivos <- tribble(
+  ~jugador,           ~equip,             ~match_incorrecto,
+  "Emiliano Buendía", "Aston Villa",      "Emiliano Martínez",
+  "Gabriel",          "Arsenal",          "Gabriel Jesus",
+  "Nico González",    "Manchester City",  "Nicolás González"
+)
+
+
+limpiar_falsos_positivos <- function(df, falsos) {
+  df %>%
+    rowwise() %>%
+    mutate(
+      es_falso = any(jugador    == falsos$jugador &
+                     equip      == falsos$equip &
+                     match_name == falsos$match_incorrecto,
+                     na.rm = TRUE),
+      across(c(salario_semanal, salario_anual, match_name, similitud),
+             ~ ifelse(es_falso, NA, .))
+    ) %>%
+    ungroup() %>%
+    select(-es_falso)
+}
+
+df_campo    <- limpiar_falsos_positivos(df_campo,    falsos_positivos)
+df_porteros <- limpiar_falsos_positivos(df_porteros, falsos_positivos)
+
+```
+
+### Imputación de salarios faltantes
+
+Ahora, imputamos los salarios de los jugadores que disponen de un valor faltante con esta estrategia:
+
+1.  **Mediana del equipo:** si el equipo tiene al menos 3 jugadores con salario conocido, usamos su mediana, ya que los jugadores del mismo equipo cobran en rangos parecidos, y la mediana evita que los grandes jugadores sesguen el valor.
+2.  **Mediana de la liga:** si el equipo tiene menos de 3 jugadores con salario conocido, recurrimos a la mediana de su liga.
+
+```{r}
+imputar_salarios <- function(df, min_jugadores_equipo = 3) {
+
+  # Medianas por equipo
+  medianas_equipo <- df %>%
+    filter(!is.na(salario_semanal)) %>%
+    group_by(equip) %>%
+    summarise(
+      mediana_sem_equipo = median(salario_semanal, na.rm = TRUE),
+      mediana_anu_equipo = median(salario_anual,   na.rm = TRUE),
+      n_equipo           = n()
+    )
+
+  # Medianas por liga (fallback)
+  medianas_liga <- df %>%
+    filter(!is.na(salario_semanal)) %>%
+    group_by(lliga) %>%
+    summarise(
+      mediana_sem_liga = median(salario_semanal, na.rm = TRUE),
+      mediana_anu_liga = median(salario_anual,   na.rm = TRUE)
+    )
+
+  # Aplicar imputación
+  df %>%
+    left_join(medianas_equipo, by = "equip") %>%
+    left_join(medianas_liga,   by = "lliga") %>%
+    mutate(
+      salario_semanal = case_when(
+        !is.na(salario_semanal)                                       ~ salario_semanal,
+        !is.na(mediana_sem_equipo) & n_equipo >= min_jugadores_equipo ~ mediana_sem_equipo,
+        TRUE                                                          ~ mediana_sem_liga
+      ),
+      salario_anual = case_when(
+        !is.na(salario_anual)                                         ~ salario_anual,
+        !is.na(mediana_anu_equipo) & n_equipo >= min_jugadores_equipo ~ mediana_anu_equipo,
+        TRUE                                                          ~ mediana_anu_liga
+      )
+    ) %>%
+    select(-mediana_sem_equipo, -mediana_anu_equipo, -n_equipo,
+           -mediana_sem_liga,   -mediana_anu_liga)
+}
+
+df_campo    <- imputar_salarios(df_campo)
+df_porteros <- imputar_salarios(df_porteros)
+```
+
+### Corrección de las columnas de porteros
+
+Al revisar `df_porteros` vemos que estas variables para los porteros estaban completamente vacías:
+
+-   `clean_sheets_p90`
+-   `xg_against_while_on_pitch_p90`
+-   `pass_accuracy`
+-   `long_ball_accuracy`
+
+Esto se debe a que en el bloque de eliminación de columnas duplicadas, descartamos las versiones con prefijo `Distribution_` y `Goalkeeping_`, asumiendo que las versiones `Passing_*` y `Defending_*` cubrían a todos los jugadores. Esto solo ocurre para los jugadores de campo.
+
+Volvemos a leer el CSV original solo para los porteros, recuperamos las columnas correctas y las unimos a `df_porteros` mediante un `left_join`, sustituyendo las columnas vacías.
+
+```{r}
+df_raw_porteros <- read_csv("fotmob_output/totes_les_lligues.csv",
+                            locale = locale(encoding = "UTF-8"),
+                            show_col_types = FALSE) %>%
+  mutate(
+    posicion = str_extract(`_posicio`, "(?<='fallback': ')[^']+"),
+    
+    # Columnas correctas para porteros
+    clean_sheets_gk        = `Goalkeeping_Clean sheets`,
+    pass_accuracy_gk       = `Distribution_Pass accuracy`,
+    long_ball_accuracy_gk  = `Distribution_Long ball accuracy`,
+    accurate_passes_gk     = `Distribution_Accurate passes`,
+    accurate_long_balls_gk = `Distribution_Accurate long balls`,
+    minutes_played         = `Stat_Minutes played`
+  ) %>%
+  filter(posicion == "Keeper", minutes_played >= 900) %>%
+  mutate(
+    accurate_passes_p90     = accurate_passes_gk     / (minutes_played / 90),
+    accurate_long_balls_p90 = accurate_long_balls_gk / (minutes_played / 90)
+  ) %>%
+  select(jugador = Jugador,
+         clean_sheets_total      = clean_sheets_gk,
+         pass_accuracy_real      = pass_accuracy_gk,
+         long_ball_accuracy_real = long_ball_accuracy_gk,
+         accurate_passes_p90,
+         accurate_long_balls_p90)
+
+df_porteros <- df_porteros %>%
+  select(-any_of(c("clean_sheets_p90", "xg_against_while_on_pitch_p90",
+                   "pass_accuracy", "long_ball_accuracy"))) %>%
+  left_join(df_raw_porteros, by = "jugador") %>%
+  rename(
+    pass_accuracy      = pass_accuracy_real,
+    long_ball_accuracy = long_ball_accuracy_real,
+    clean_sheets       = clean_sheets_total
+  )
+```
+
+### Imputación de variables numéricas
+
+Algunas variables tenían valores faltantes que conviene rellenar antes del clustering. Aplicamos dos estrategias distintas según el significado del faltante:
+
+**1. Ausencia de acción: Imputar con 0** Hay variables donde un NA significa el jugador no realiza esa acción. Por ejemplo, un central que nunca centra tendrá `successful_crosses_p90 = NA`, pero ese valor debería ser 0.
+
+**2. Faltantes reales: Imputar con mediana por posición** Para el resto de variables numéricas, los pocos NAs que quedan son auténticos valores faltantes. Los rellenamos con la mediana **dentro de cada posición**.
+
+Además eliminamos `penalty_goals_p90`, ya que presenta un 88% de faltantes e imputamos el pie dominante (NA → "Right") y la altura (NA → mediana), aunque estas dos últimas variables seguramente no las acabemos usando.
+
+Para los porteros, realizamos una imputación global por mediana.
+
+```{r}
+# Campo
+
+df_campo <- df_campo %>% select(-penalty_goals_p90)
+
+vars_imputar_cero_campo <- c(
+  "headed_shots_p90",
+  "successful_crosses_p90", "cross_accuracy",
+  "big_chances_created_p90",
+  "blocked_scoring_attempt_p90",
+  "possession_won_final_3rd_p90"
+)
+
+df_campo <- df_campo %>%
+  mutate(across(any_of(vars_imputar_cero_campo), ~ replace_na(., 0)))
+
+vars_numericas_campo <- df_campo %>%
+  select(where(is.numeric)) %>%
+  select(-market_value_eur, -salario_semanal, -salario_anual,
+         -similitud, -minutes_played) %>%
+  names()
+
+df_campo <- df_campo %>%
+  group_by(posicion) %>%
+  mutate(across(all_of(vars_numericas_campo),
+                ~ ifelse(is.na(.), median(., na.rm = TRUE), .))) %>%
+  ungroup()
+
+df_campo <- df_campo %>%
+  mutate(
+    pie       = ifelse(is.na(pie), "Right", pie),
+    altura_cm = ifelse(is.na(altura_cm), median(altura_cm, na.rm = TRUE), altura_cm)
+  )
+
+# Porteros
+
+vars_numericas_gk <- df_porteros %>%
+  select(where(is.numeric)) %>%
+  select(-market_value_eur, -salario_semanal, -salario_anual,
+         -similitud, -minutes_played) %>%
+  names()
+
+df_porteros <- df_porteros %>%
+  mutate(across(all_of(vars_numericas_gk),
+                ~ ifelse(is.na(.), median(., na.rm = TRUE), .)))
+
+df_porteros <- df_porteros %>%
+  mutate(
+    pie       = ifelse(is.na(pie), "Right", pie),
+    altura_cm = ifelse(is.na(altura_cm), median(altura_cm, na.rm = TRUE), altura_cm)
+  )
+```
+
+### Diagnóstico final
+
+Al terminar la limpieza, hacemos una verificación rápida para confirmar que ya no quedan valores faltantes en las variables que se usarán para el clustering, eliminamos las columnas auxiliares (`match_name`, `similitud`) y guardamos los dos datasets.
+
+```{r}
+
+cat("\n=== NAs FINALES df_campo ===\n")
+df_campo %>%
+  summarise(across(everything(), ~ sum(is.na(.)))) %>%
+  pivot_longer(everything(), names_to = "variable", values_to = "n_na") %>%
+  filter(n_na > 0) %>%
+  arrange(desc(n_na)) %>%
+  print(n = Inf)
+
+cat("\n=== NAs FINALES df_porteros ===\n")
+df_porteros %>%
+  summarise(across(everything(), ~ sum(is.na(.)))) %>%
+  pivot_longer(everything(), names_to = "variable", values_to = "n_na") %>%
+  filter(n_na > 0) %>%
+  arrange(desc(n_na)) %>%
+  print(n = Inf)
+
+
+df_campo    <- df_campo    %>% select(-match_name, -similitud)
+df_porteros <- df_porteros %>% select(-match_name, -similitud)
+
+
+write_csv(df_campo,    "df_campo_limpio.csv")
+write_csv(df_porteros, "df_porteros_limpio.csv")
+
+cat("   - df_campo_limpio.csv   (", nrow(df_campo), "jugadores)\n")
+cat("   - df_porteros_limpio.csv (", nrow(df_porteros), "jugadores)\n")
+```
+
+## Análisis
+
+### Carga de datos limpios
+
+Volvemos a cargar `df_campo_limpio.csv` para empezar la fase de clustering.
+
+Los porteros se analizarán por separado, ya que tienen variables específicas distintas que no son comparables con las de los jugadores de campo.
+
+```{r}
+library(tidyverse)
+
+df_campo <- read_csv("df_campo_limpio.csv", show_col_types = FALSE)
+
+cat("Total jugadores:", nrow(df_campo), "\n")
+cat("Total columnas:", ncol(df_campo), "\n")
+```
+
+### Selección de variables candidatas
+
+Como ya hemos imputado todos los valores faltantes en la fase de limpieza, la selección de variables se reduce a excluir las variables numéricas que no representan rendimiento futbolístico.
+
+```{r}
+vars_metadato <- c("market_value_eur", "salario_semanal", "salario_anual",
+                   "minutes_played", "edad", "altura_cm", "similitud")
+
+vars_validas <- df_campo %>%
+  select(where(is.numeric)) %>%
+  select(-any_of(vars_metadato)) %>%
+  names()
+
+cat("Total variables candidatas:", length(vars_validas), "\n")
+```
+
+### Selección de variables para el clustering
+
+Partimos de las 39 variables numéricas candidatas. Antes del clustering, conviene reducirlas eliminando redundancia.
+
+### Cálculo de la matriz de correlaciones
+
+Calculamos la correlación de Pearson entre todas las variables candidatas y la guardamos en CSV para poder inspeccionarla con detalle.
+
+```{r matriz-correlaciones}
+mat_cor <- df_campo %>%
+  select(all_of(vars_validas)) %>%
+  cor(use = "pairwise.complete.obs")
+
+write.csv(round(mat_cor, 2), "correlaciones.csv")
+```
+
+### Visualización del mapa de correlaciones
+
+Para detectar los grupos de variables redundantes, dibujamos un mapa de calor con la opción `order = "hclust"`, que agrupa visualmente las variables similares entre sí. Los bloques rojos intensos revelan grupos de variables que miden lo mismo.
+
+```{r heatmap-correlaciones, fig.width=10, fig.height=10}
+library(corrplot)
+
+corrplot(mat_cor,
+         method = "color",
+         type   = "upper",
+         order  = "hclust",
+         tl.col = "black",
+         tl.cex = 0.7,
+         tl.srt = 45,
+         diag   = FALSE)
+```
+
+### Identificación de pares redundantes
+
+Para confirmar numéricamente lo que se ve en el heatmap, listamos los pares con correlación absoluta superior a 0.65, considerados como indicadores de redundancia significativa.
+
+```{r}
+pares_redundantes <- which(abs(mat_cor) > 0.65 & abs(mat_cor) < 1, arr.ind = TRUE)
+
+pares_df <- tibble(
+  var1 = rownames(mat_cor)[pares_redundantes[, 1]],
+  var2 = colnames(mat_cor)[pares_redundantes[, 2]],
+  cor  = round(mat_cor[pares_redundantes], 3)
+) %>%
+  filter(var1 < var2) %>% 
+  arrange(desc(abs(cor)))
+
+print(pares_df)
+```
+
+El análisis revela varias familias en las que múltiples variables miden prácticamente lo mismo:
+
+-   **Familia ofensiva:** `goals`, `shots`, `shots_on_target`, `xg`, `xg_excl_penalty`, `xgot`, `touches_in_opposition_box`, `headed_shots`. Reflejan la capacidad de generar y finalizar ocasiones de gol.
+-   **Familia de creación:** `xa`, `chances_created`, `big_chances_created`, `successful_crosses`. Miden la generación de oportunidades.
+-   **Familia de pase y posesión:** `accurate_passes`, `touches`, `pass_accuracy`. Capturan el volumen y participación con balón.
+-   **Familia defensiva:** `defensive_actions`, `clearances`, `blocked_scoring_attempt`. Las acciones defensivas son una agregación de las demás variables.
+
+### Criterio de selección
+
+De cada familia detectada conservamos las siguientes variables representativas, escogidas por ser las métricas más informativas:
+
+**Goles →** `xg_p90`. Es la métrica avanzada que sintetiza tiros, posición desde la que se rematan y peligro real generado, y resume el resto de la familia ofensiva.
+
+**Creación →**`xa_p90` y `assists_p90`. Aunque correlacionan a 0.70, miden cosas distintas, ya que `xa_p90` representa la calidad esperada de las ocasiones generadas, mientras que `assists_p90` recoge el resultado tangible de esa creación. Mantener ambas nos permite distinguir entre creadores efectivos y creadores con compañeros poco eficientes en la finalización.
+
+**Pase y posesión →** `touches_p90`, `pass_accuracy` y `long_ball_accuracy`. La primera mide el volumen de participación con balón; y, las otras dos, la calidad de los pases.
+
+**Regate →** `dribbles_p90` (volumen de regates intentados) y `dribbles_success_rate` (porcentaje de éxito), que distinguen entre regateadores frecuentes y regateadores eficaces.
+
+**Defensa →** `tackles_p90`, `interceptions_p90`, `clearances_p90` y `recoveries_p90`. Aunque pertenecen a la misma familia, cada una capta un perfil defensivo diferente: tackles (defensa activa con presión), interceptaciones (lectura del juego), despejes (defensa de área) y recuperaciones (presión alta).
+
+**Duelos →**`aerials_won_p90`, `aerials_won_%` y `duels_won_%`. Aunque las dos últimas correlacionan a 0.70, una mide solo el juego aéreo y la otra el conjunto de duelos físicos en cualquier zona del campo, lo cual permite distinguir entre defensas dominantes en alto y jugadores fuertes en el cuerpo a cuerpo.
+
+### Conjunto final de 15 variables
+
+```{r}
+elegidas <- c(
+  "xg_p90",
+  "xa_p90", "assists_p90",
+  "touches_p90", "pass_accuracy", "long_ball_accuracy",
+  "dribbles_p90", "dribbles_success_rate",
+  "tackles_p90", "interceptions_p90", "clearances_p90", "recoveries_p90",
+  "aerials_won_p90", "aerials_won_%", "duels_won_%"
+)
+
+cat("Total variables seleccionadas:", length(elegidas), "\n")
+```
+
+### Estandarización de las variables
+
+Las 15 variables tienen escalas muy distintas: `xg_p90` va de 0 a 1, mientras que `pass_accuracy` va de 0 a 100 y `touches_p90` de 30 a 90. Si no las estandarizamos, las variables con mayor rango dominarían el cálculo de distancias.
+
+Aplicamos **Z-score**, de modo que, a cada valor se le resta la media de su columna y se divide por la desviación estándar.
+
+```{r}
+mat_A <- df_campo %>%
+  select(all_of(elegidas)) %>%
+  scale() %>%
+  as.data.frame()
+```
+
+## Clustering jerárquico aglomerativo con Ward
+
+Aplicamos clustering jerárquico aglomerativo con el método de Ward. Este método no requiere fijar el número de clusters, construyendo el dendrograma que luego cortamos a la altura que más sentido tenga.
+
+El método de Ward fusiona en cada paso los dos grupos cuya unión produce el menor incremento de varianza intra-cluster.
+
+### Cálculo del dendrograma
+
+Primero calculamos la matriz de distancias euclídeas entre todos los jugadores, y aplicamos `hclust()` con `method = "ward.D2"`.
+
+```{r}
+
+dist_A <- dist(mat_A, method = "euclidean")
+hc_A <- hclust(dist_A, method = "ward.D2")
+```
+
+### Visualización del dendrograma
+
+```{r dendrograma, fig.width=12, fig.height=6}
+plot(hc_A,
+     labels = FALSE,
+     hang   = -1,
+     main   = "Dendrograma — Clustering jerárquico (Ward)",
+     xlab   = "Jugadores",
+     ylab   = "Distancia (varianza acumulada)")
+```
+
+### Elección del número de clusters
+
+Para decidir el número óptimo de clusters combinamos dos métricas estándar:
+
+-   **Silhouette:** mide qué tan bien separados están los clusters. Cuanto más alto, mejor.
+-   **Variabilidad intra-cluster (WSS):** mide la compacidad de los grupos.
+
+El k óptimo es el que combina un valor alto de silhouette con un codo claro en la curva de WSS, y que además tenga sentido interpretable futbolísticamente.
+
+```{r koptJERa, fig.width=8, fig.height=3.5}
+library(factoextra)
+library(gridExtra)
+
+
+midist <- dist(mat_A, method = "euclidean")
+
+p1 <- fviz_nbclust(x = mat_A, FUNcluster = hcut, method = "silhouette",
+                   hc_method = "ward.D2", k.max = 10, verbose = FALSE,
+                   diss = midist) +
+  labs(title = "Silhouette por k")
+
+p2 <- fviz_nbclust(x = mat_A, FUNcluster = hcut, method = "wss",
+                   hc_method = "ward.D2", k.max = 10, verbose = FALSE,
+                   diss = midist) +
+  labs(title = "WSS (variabilidad intra-cluster) por k")
+
+grid.arrange(p1, p2, nrow = 1)
+```
+
+Tras analizar las dos métricas, optamos por **k = 4** clusters. Esta decisión se justifica con que el silhouette más alto se obtiene matemáticamente con k=2, pero esta segmentación no permite captar perfiles diferenciados. El siguiente mejor silhouette es en **k=4**, que coincide con el codo que se observa en la curva de WSS, ya que, a partir de k=5 la varianza intra-cluster apenas mejora.
+
+Además, cuatro grupos permiten capturar los grandes perfiles sin sobre-segmentar el dataset en categorías difíciles de interpretar. Aumentar a k=5 o k=6 produciría grupos con poca diferencia entre sí y no aportaría información adicional.
+
+### Asignación de clusters a los jugadores
+
+Con la decisión tomada, cortamos el dendrograma a la altura que produce 4 grupos. La función `cutree()` recorre el árbol y devuelve un vector de longitud 1.341 donde cada elemento indica a qué cluster pertenece el jugador correspondiente.
+
+Añadimos esa asignación como una nueva columna `cluster` en `df_campo`, y, tras ello, comprobamos cuántos jugadores cayeron en cada grupo.
+
+```{r}
+
+clusters_jerar <- cutree(hc_A, k = 4)
+
+df_campo <- df_campo %>%
+  mutate(cluster = clusters_jerar)
+
+cat("=== TAMAÑO DE LOS CLUSTERS ===\n")
+df_campo %>%
+  count(cluster) %>%
+  mutate(pct = round(n / sum(n) * 100, 1)) %>%
+  print()
+```
+
+### Perfiles medios de los clusters
+
+Para visualizar los perfiles de cada cluster, calculamos las medias de las variables dentro de cada uno y las representamos en un gráfico de líneas.
+
+```{r perfiles-grafico-a, fig.width=10, fig.height=5}
+
+mediasCluster <- aggregate(mat_A, by = list("cluster" = df_campo$cluster), mean)[,-1]
+rownames(mediasCluster) <- paste0("c", 1:4)
+
+colores <- rainbow(4)
+matplot(t(mediasCluster),
+        type = "l", col = colores,
+        ylab = "Z-score medio", xlab = "", lwd = 2,
+        lty = 1, main = "Perfil medio de los clusters", xaxt = "n")
+axis(side = 1, at = 1:ncol(mat_A), labels = colnames(mat_A), las = 2, cex.axis = 0.7)
+legend("topleft", paste0("Cluster ", 1:4), col = colores, lwd = 2, ncol = 2, bty = "n")
+abline(h = 0, lty = 2, col = "gray60")
+```
+
+### Interpretación del gráfico de perfiles
+
+El gráfico de líneas representa el perfil característico de cada cluster, mostrando para cada variable qué tan por encima o por debajo de la media global se sitúa el cluster (en unidades de desviación típica, al estar los datos estandarizados con Z-score). Cada línea conecta los valores medios de un cluster a lo largo de las 15 variables, permitiendo visualizar su "huella" estadística completa.
+
+La lectura confirma con claridad que los 4 clusters identifican perfiles futbolísticos diferenciados:
+
+El **cluster 2 (verde)** describe un perfil con valores claramente positivos en las variables defensivas y de duelo (`clearances_p90`, `aerials_won_p90`, `aerials_won_%`, `duels_won_%`) y valores negativos en las variables ofensivas (`xg_p90`, `assists_p90`, `touches_p90`). Esto muestra el perfil evidente de un **defensa central**: dominio del juego aéreo, despejes, lectura del juego y mínima aportación ofensiva.
+
+El **cluster 3 (azul)** muestra un perfil muy específico: parte de un valor muy alto en `xg_p90` y cae a valores muy negativos prácticamente en todo lo demás. Tiene `touches_p90` y `pass_accuracy` bajos, defensa nula y ningún destaque en regate o creación. Es el perfil de un**delantero centro puro**: jugadores cuya función es esperar el balón en el área rival y finalizar, sin participar apenas en la construcción del juego ni en la fase defensiva.
+
+El **cluster 4 (morado)** destaca con valores positivos en las tres dimensiones del ataque combinativo: `xg_p90`, `xa_p90` y `assists_p90`, y especialmente en `dribbles_p90`, con valores negativos en defensa y juego aéreo. Coincide con el perfil del **jugador creativo**: jugadores que aportan al ataque por todas las vías (goles, asistencias y regates), construyendo desde la zona ofensiva sin descender al trabajo defensivo. La diferencia con el cluster 3 es clara: los del cluster 3 son finalizadores estáticos, mientras que los del 4 son creadores de juego dinámicos que combinan finalización, creación y regate.
+
+El **cluster 1 (rojo)** presenta valores intermedios en general, con ligero predominio en `tackles_p90`, `interceptions_p90`, `recoveries_p90` y `pass_accuracy`. Su línea oscila cerca del cero sin grandes picos, lo que refleja un perfil equilibrado y poco especializado. Es el perfil del **mediocampista y lateral**: trabajo defensivo, precisión en pases cortos y construcción del juego, sin destacar especialmente en ataque ni en duelos aéreos.
+
+### Cruce con la posición nominal
+
+```{r}
+tab <- table(df_campo$cluster, df_campo$posicion)
+print(tab)
+
+tab_pct <- round(prop.table(tab, margin = 1) * 100, 1)
+print(tab_pct)
+```
+
+La **tabla cruzada cluster vs posición nominal** indica qué porcentaje de cada cluster está formado por atacantes, defensas o mediocampistas. Sirve para validar el clustering, ya que, si los grupos coinciden con posiciones reales, el algoritmo está captando perfiles con sentido
+
+Vemos que los 4 clusters obtenidos representan perfiles futbolísticos claros y bien diferenciados:
+
+-   **Cluster 1 (51%): Mediocampistas y laterales.** Es el grupo más numeroso porque agrupa los perfiles con más recorrido del centro del campo y los laterales, que suelen ser los jugadores que más abundan en una plantilla, y que estadísticamente se parecen mucho.
+
+-   **Cluster 2 (23%): Defensas centrales.** El 92% son defensas.
+
+-   **Cluster 3 (14%): Delantero centro** El 87% son atacantes.
+
+-   **Cluster 4 (13%): Creativos y mediapuntas.** Mezcla de atacantes (55%) y mediocampistas (43%).
+
+### Diagnóstico de calidad: gráfico de silhouette
+
+```{r grafico-silhouette, fig.width=9, fig.height=6}
+library(cluster)
+
+midist <- dist(mat_A)
+
+plot(silhouette(df_campo$cluster, midist),
+     col    = rainbow(4),
+     border = NA,
+     main   = "Silhouette — Clusters de jugadores de campo (Ward, k=4)")
+```
+
+El gráfico de silhouette mide la calidad de la asignación de cada jugador a su cluster. Cada barra horizontal representa un jugador, ordenadas dentro de su cluster de mayor a menor coeficiente: cuanto más larga la barra hacia la derecha, mejor encaja el jugador en su cluster, mientras que las barras hacia la izquierda (valores negativos) corresponden a jugadores que estarían mejor en otro cluster.
+
+**El coeficiente medio global es 0.15**, un valor moderado-bajo que refleja el heco de que, en el fútbol, no existen perfiles puramente separados, sino que las fronteras entre roles no son muy grandes y muchos de ellos estan solapados.
+
+A nivel individual, los 4 clusters presentan calidades muy distintas:
+
+El **cluster 2** es el mejor definido, con silhouette medio de **0.27**. La forma de la barra muestra un patrón homogéneo, ya que la mayoría de los defensas centrales tienen coeficientes entre 0.2 y 0.4, sin apenas valores negativos. Esto refleja que los defensas centrales son el perfil más identificable estadísticamente, ya que sus métricas los separan claramente del resto.
+
+El **cluster 3** obtiene el segundo mejor silhouette, **0.20**, también bastante homogéneo. Los atacantes presentan valores claros y consistentes, aunque con algunos casos con coeficientes bajos, lo cual es coherente con que los atacantes son un perfil bien diferenciado del resto.
+
+El **cluster 4** tiene silhouette medio de **0.15**, en línea con la media global. Esto sugiere que el cluster está bien diferenciado pero con cierto solapamiento con los atacantes y los mediocampistas, algo esperable dada la naturaleza híbrida de los mediapuntas y "10" modernos, que combinan funciones de creación y ataque.
+
+El **cluster 1** es el más débil, con silhouette medio de solo **0.09**. La forma de su barra revela el motivo: una proporción significativa de jugadores tiene coeficientes negativos, lo que indica que estarían mejor clasificados en otro cluster. Esto es coherente con lo que ya habíamos observado: el cluster 1 agrupa dos roles distintos (mediocentros y laterales) que comparten muchas características pero no son idénticos, y su gran tamaño (678 jugadores, 51% del dataset) refleja su heterogeneidad interna.
+
+Como conclusión, vemos que el clustering ha identificado **estructuras reales y futbolísticamente coherentes**, donde los perfiles más especializados (defensas centrales y atacantes) son los más separados, mientras que los perfiles polivalentes (mediocampistas, laterales y creativos) muestran solapamiento, lo cual concuerda con la realidad del juego moderno donde estas posiciones requieren versatilidad y tienen funciones más mezcladas.
+
+### Asignación de nombres a los clusters
+
+Para que los análisis posteriores sean legibles, asignamos a cada cluster un nombre descriptivo basado en la interpretación que hemos hecho de sus perfiles, y añadimos `cluster_nombre` con la etiqueta interpretable.
+
+```{r}
+df_campo <- df_campo %>%
+  mutate(cluster_nombre = case_when(
+    cluster == 1 ~ "Mediocampistas y laterales",
+    cluster == 2 ~ "Defensas centrales",
+    cluster == 3 ~ "Delanteros",
+    cluster == 4 ~ "Creativos / mediapuntas"
+  ))
+
+```
+
+## Análisis salarial por cluster
+
+Una vez agrupados los jugadores en sus perfiles, podemos cruzar esa información con el salario para responder a la pregunta de **¿qué tipos de jugadores cobran más, y cómo se distribuyen los salarios dentro de cada perfil?**
+
+### Salario típico por cluster
+
+Como primera aproximación, calculamos varios estadísticos de salario semanal dentro de cada cluster: mediana, media, cuartiles, mínimo y máximo.
+
+```{r}
+resumen_salario <- df_campo %>%
+  filter(!is.na(salario_semanal)) %>%
+  group_by(cluster_nombre) %>%
+  summarise(
+    n        = n(),
+    minimo   = min(salario_semanal),
+    Q1       = quantile(salario_semanal, 0.25),
+    mediana  = median(salario_semanal),
+    media    = round(mean(salario_semanal)),
+    Q3       = quantile(salario_semanal, 0.75),
+    maximo   = max(salario_semanal)
+  ) %>%
+  arrange(desc(mediana))
+
+print(resumen_salario)
+```
+
+### Visualización
+
+Dado que los salarios tienen una cola muy larga, usamos **escala logarítmica** en el eje vertical para que la comparación sea visualmente útil.
+
+```{r boxplot-salario, fig.width=9, fig.height=5}
+ggplot(df_campo %>% filter(!is.na(salario_semanal)),
+       aes(x = reorder(cluster_nombre, salario_semanal, FUN = median),
+           y = salario_semanal,
+           fill = cluster_nombre)) +
+  geom_boxplot(alpha = 0.7) +
+  scale_y_log10(labels = scales::comma) +
+  labs(title = "Distribución del salario semanal por cluster",
+       x = NULL,
+       y = "Salario semanal (€, escala logarítmica)") +
+  theme_minimal() +
+  theme(legend.position = "none",
+        axis.text.x = element_text(angle = 15, hjust = 1))
+```
+
+Existe una clara jerarquía salarial por perfil, ya que Los **creativos** son los mejor pagados (con una mediana de 58.462 € semanales), seguidos de **atacantes** (52.500 €), mientras que **defensas centrales** y **mediocampistas/laterales** cobran significativamente menos (40.000 € en ambos).
+
+La media es en todos los clusters un 50% superior a la mediana, lo que confirma la fuerte asimetría del mercado: dentro de cada perfil unos pocos jugadores top elevan el promedio. Por ello la mediana es el estadístico de referencia.
+
+Los rangos intercuartílicos se solapan considerablemente entre clusters. Esto indica que dentro de cada perfil hay gran dispersión salarial, lo que motiva el siguiente análisis: identificar **jugadores anómalos** (sobre o infrapagados) dentro de cada cluster.
+
+### Ajuste salarial por liga
+
+La Premier League paga sustancialmente más que las otras 4 ligas. Esto significa que parte de las diferencias salariales que hemos visto entre clusters podrían no deberse al perfil del jugador, sino a la mezcla de ligas dentro de cada cluster.
+
+Para ajustar este efecto, calculamos el **salario relativo** de cada jugador: su salario dividido entre la mediana salarial de su liga. Un valor de 1 significa "cobra exactamente la mediana de su liga", 2 significa "cobra el doble", y 0.5 "cobra la mitad".
+
+```{r}
+medianas_liga <- df_campo %>%
+  filter(!is.na(salario_semanal)) %>%
+  group_by(lliga) %>%
+  summarise(mediana_liga = median(salario_semanal))
+
+df_campo <- df_campo %>%
+  left_join(medianas_liga, by = "lliga") %>%
+  mutate(salario_relativo = salario_semanal / mediana_liga)
+```
+
+### Comparación bruto vs ajustado
+
+Recalculamos los estadísticos por cluster con el salario relativo y comparamos con el ranking que teníamos antes:
+
+```{r}
+resumen_relativo <- df_campo %>%
+  filter(!is.na(salario_relativo)) %>%
+  group_by(cluster_nombre) %>%
+  summarise(
+    n        = n(),
+    mediana_bruta    = round(median(salario_semanal)),
+    mediana_relativa = round(median(salario_relativo), 2)
+  ) %>%
+  arrange(desc(mediana_relativa))
+
+print(resumen_relativo)
+```
+
+### Visualización con boxplot ajustado
+
+```{r boxplot-relativo, fig.width=9, fig.height=5}
+ggplot(df_campo %>% filter(!is.na(salario_relativo)),
+       aes(x = reorder(cluster_nombre, salario_relativo, FUN = median),
+           y = salario_relativo,
+           fill = cluster_nombre)) +
+  geom_boxplot(alpha = 0.7) +
+  scale_y_log10() +
+  geom_hline(yintercept = 1, linetype = "dashed", color = "red") +
+  labs(title = "Salario relativo a la mediana de la liga, por cluster",
+       subtitle = "Línea roja = mediana de cada liga (valor 1)",
+       x = NULL,
+       y = "Salario / mediana de su liga (escala log)") +
+  theme_minimal() +
+  theme(legend.position = "none",
+        axis.text.x = element_text(angle = 15, hjust = 1))
+```
+
+### Conclusiones del ajuste por liga
+
+Tras ajustar los salarios por la mediana de cada liga, la jerarquía entre clusters se mantiene: Creativos (1.45) \> Atacantes (1.14) \> Defensas centrales (1.00) \> Mediocampistas y laterales (0.90). Esto demuestra que las diferencias salariales observadas no son un producto de las diferencias salariales entre ligas, sino que son atribuibles al perfil futbolístico del jugador.
+
+Los creativos destacan de modo que, un jugador de este perfil, cobra un 45% más que el jugador mediano de su liga. En el extremo opuesto, los mediocampistas y laterales son el único perfil con mediana relativa por debajo de 1 (0.90), lo que sugiere que el mercado los valora ligeramente por debajo del jugador medio.
+
+## Detección de jugadores sobre e infrapagados
+
+Una vez agrupados los jugadores en sus 4 perfiles, queremos identificar dentro de cada cluster a aquellos cuyos salarios se desvían de manera anómala respecto al rendimiento que aportan: **sobrepagados** (alto salario, bajo rendimiento) e **infrapagados** (bajo salario, alto rendimiento).
+
+Exploramos dos enfoques metodológicos. El primero, basado en el rango intercuartílico (IQR) aplicado a una métrica de eficiencia, presenta problemas que motivan la adopción del segundo, basado en percentiles cruzados.
+
+### Primer enfoque: rango intercuartílico (IQR) sobre eficiencia
+
+Construimos una métrica de **eficiencia** que combina rendimiento y salario en un único valor, normalizada por cluster para que los jugadores de distintos perfiles sean comparables:
+
+$$
+\text{eficiencia} = \frac{\text{rating} \,/\, \text{mediana rating del cluster}}{\text{salario} \,/\, \text{mediana salario del cluster}}
+$$
+
+Una eficiencia mayor que 1 indica que el jugador rinde más de lo que cobra respecto al jugador típico de su cluster; menor que 1, lo contrario.
+
+Sobre esta métrica aplicamos la regla clásica del IQR: se consideran outliers los valores fuera del rango `[Q1 − 1.5·IQR, Q3 + 1.5·IQR]`. Es el criterio estándar del boxplot estadístico.
+
+```{r eficiencia-iqr-15}
+df_outliers_iqr <- df_campo %>%
+  filter(!is.na(salario_semanal), !is.na(rating)) %>%
+  group_by(cluster_nombre) %>%
+  mutate(
+    mediana_rating  = median(rating, na.rm = TRUE),
+    mediana_salario = median(salario_semanal, na.rm = TRUE),
+    eficiencia      = (rating / mediana_rating) /
+                      (salario_semanal / mediana_salario),
+    Q1    = quantile(eficiencia, 0.25),
+    Q3    = quantile(eficiencia, 0.75),
+    IQR_v = Q3 - Q1,
+    estado_iqr = case_when(
+      eficiencia > Q3 + 1.5 * IQR_v ~ "Infrapagado",
+      eficiencia < Q1 - 1.5 * IQR_v ~ "Sobrepagado",
+      TRUE                          ~ "Normal"
+    )
+  ) %>%
+  ungroup()
+
+df_outliers_iqr %>%
+  count(cluster_nombre, estado_iqr) %>%
+  pivot_wider(names_from = estado_iqr, values_from = n, values_fill = 0)
+```
+
+```{r boxplot-iqr-15, fig.width=9, fig.height=5}
+ggplot(df_outliers_iqr,
+       aes(x = cluster_nombre, y = eficiencia, fill = cluster_nombre)) +
+  geom_boxplot(alpha = 0.7, outlier.color = "red", outlier.size = 2) +
+  geom_hline(yintercept = 1, linetype = "dashed", color = "gray40") +
+  scale_y_log10() +
+  labs(title = "Eficiencia (rendimiento / salario) por cluster",
+       subtitle = "Línea discontinua = eficiencia 1 · Puntos rojos = outliers (IQR×1.5)",
+       x = NULL, y = "Eficiencia (escala logarítmica)") +
+  theme_minimal() +
+  theme(legend.position = "none",
+        axis.text.x = element_text(angle = 15, hjust = 1))
+```
+
+Sin embargo, descartamos este enfoque porque el método detecta **únicamente infrapagados, ningún sobrepagado**, a causa de la **asimetría de la distribución salarial**.
+
+La métrica de eficiencia hereda esa asimetría procedente de que el salario tiene una cola muy larga hacia arriba (unos pocos jugadores top cobran mucho más que la mediana), y, por tanto, la eficiencia tiene cola larga hacia arriba (los jugadores con salario muy bajo respecto a su rendimiento generan eficiencias extremadamente altas). En cambio, el otro extremo, jugadores con salario muy alto respecto a su rendimiento, queda comprimido cerca de cero y nunca llega a salir del bigote inferior del boxplot. El resultado es que el IQR detecta bien los **infrapagos** pero no los **sobrepagados**.
+
+### Segundo enfoque: percentiles cruzados
+
+Por ello adoptamos como criterio definitivo el método de **percentiles cruzados**. En lugar de combinar rendimiento y salario en una sola métrica, calculamos sus percentiles por separado dentro de cada cluster y cruzamos ambas dimensiones para identificar las cuatro situaciones de interés. Es un método robusto, que no se ve afectado por la asimetría de la distribución salarial.
+
+| Salario      | Rendimiento  | Categoría                    |
+|:-------------|:-------------|:-----------------------------|
+| Alto (\>P70) | Alto (\>P70) | Titular (bien pagado, alto)  |
+| Alto (\>P70) | Bajo (\<P30) | **Sobrepagado**              |
+| Bajo (\<P30) | Alto (\>P70) | **Infrapagado**              |
+| Bajo (\<P30) | Bajo (\<P30) | Suplente (bien pagado, bajo) |
+| Resto        | Resto        | Normal                       |
+
+Se eligieron los percentiles 70 y 30 para asegurar una potencia de detección suficiente, ya que, con la muestra disponible, criterios más estrictos producirían un número de outliers demasiado bajo para los análisis posteriores.
+
+```{r}
+df_outliers <- df_campo %>%
+  filter(!is.na(salario_relativo), !is.na(rating)) %>%
+  group_by(cluster_nombre) %>%
+  mutate(
+    pct_salario = percent_rank(salario_relativo),
+    pct_rating  = percent_rank(rating),
+    estado = case_when(
+  pct_salario > 0.70 & pct_rating < 0.30 ~ "Sobrepagado",
+  pct_salario < 0.30 & pct_rating > 0.70 ~ "Infrapagado",
+  TRUE                                    ~ "Normal"
+)
+  ) %>%
+  ungroup()
+
+# Conteo por cluster y estado
+df_outliers %>%
+  count(cluster_nombre, estado) %>%
+  pivot_wider(names_from = estado, values_from = n, values_fill = 0) %>%
+  print()
+```
+
+Ahora, obtenemos tres categorías:
+
+Detectamos un total de **64 jugadores infrapagados** y **53 sobrepagados**. Las anomalías se concentran sobre todo en **defensas centrales** y **mediocampistas y laterales**, los dos clusters más numerosos, donde el mercado parece menos eficiente. En cambio, **atacantes** y **creativos** muestran muy pocas anomalías.
+
+Los **normales** son todos aquellos jugadores con un salario acorde a su rendimiento.
+
+### Análisis de los jugadores infrapagados
+
+Vamos a inspeccionar individualmente los 64 jugadores infrapagados para entender quiénes son y, sobre todo, comprobar si son **jóvenes promesas** con contratos firmados antes de su explosión deportiva.
+
+Mostramos sus principales características: edad, equipo, cluster, rating y salario semanal.
+
+```{r}
+infrapagados <- df_outliers %>%
+  filter(estado == "Infrapagado") %>%
+  select(jugador, equip, lliga, cluster_nombre,
+         edad, rating, salario_semanal, salario_relativo) %>%
+  arrange(cluster_nombre, edad)
+
+print(infrapagados, n = Inf)
+```
+
+### ¿Son los infrapagados más jóvenes?
+
+```{r}
+df_outliers %>%
+  group_by(estado) %>%
+  summarise(
+    n         = n(),
+    edad_min  = min(edad),
+    edad_q1   = quantile(edad, 0.25),
+    edad_med  = median(edad),
+    edad_max  = max(edad)
+  ) %>%
+  arrange(edad_med)
+```
+
+```{r boxplot-edad, fig.width=8, fig.height=5}
+ggplot(df_outliers, aes(x = estado, y = edad, fill = estado)) +
+  geom_boxplot(alpha = 0.7) +
+  labs(title = "Distribución de edad por categoría salarial",
+       x = NULL, y = "Edad (años)") +
+  theme_minimal() +
+  theme(legend.position = "none",
+        axis.text.x = element_text(angle = 15, hjust = 1))
+```
+
+### Conclusiones del análisis de edad
+
+El análisis confirma con claridad la hipótesis de partida: **los jugadores infrapagados son sistemáticamente más jóvenes que los del resto de categorías**. La mediana de edad de los infrapagados (24 años) es la más baja del dataset, y va aumentando progresivamente hasta los sobrepagados (28 años), con una diferencia de 4 años entre ambos extremos.
+
+Por lo tanto, podemos determinar que:
+
+-   Los **infrapagados (24 años)** son jóvenes con un rendimiento alto pero que todavía cobran según el contrato firmado en sus inicios, antes de su consolidación deportiva.
+-   Los **sobrepagados (28 años)** son jugadores en la fase final de su carrera que renovaron tras una buena temporada o por su nombre, y cuyo rendimiento actual ya no justifica el contrato.
+
+Casos concretos refuerzan esta lectura: entre los infrapagados encontramos a **canteranos y jóvenes promesas** (Ibrahim Maza, Valentín Barco, Jacobo Ramón, Ismaëlo Ganiou, todos con 20-21 años) y a **goleadores emergentes en clubes modestos** (Igor Thiago en Brentford, Tim Lemperle en Hoffenheim, Lassine Sinayoko en Auxerre).
+
+### Análisis de los jugadores sobrepagados
+
+Frente a los infrapagados (jóvenes promesas), esperamos que los **sobrepagados** sean veteranos en final de carrera con contratos firmados en su mejor momento. Listamos los 53 sobrepagados con su edad, equipo, cluster, rating y salario.
+
+```{r}
+sobrepagados <- df_outliers %>%
+  filter(estado == "Sobrepagado") %>%
+  select(jugador, equip, lliga, cluster_nombre,
+         edad, rating, salario_semanal, salario_relativo) %>%
+  arrange(cluster_nombre, desc(salario_semanal))
+
+print(sobrepagados, n = Inf)
+```
+
+Los 53 jugadores sobrepagados se dividen en dos perfiles diferenciados:
+
+**1. Veteranos en final de carrera (mayoría).** Son jugadores con contratos firmados en su mejor momento que ya no rinden a la altura. Encabezan la lista nombres como **Duván Zapata (35 años, Torino), Dani Parejo (37, Villarreal), Alexis Sánchez (37, Sevilla), Tyrone Mings (33, Aston Villa)** o **Andrew Robertson (32, Liverpool)**. Son contratos rentables en su día pero descompensados en la actualidad.
+
+**2. Promesas con contratos optimistas (minoría).** Jugadores muy jóvenes con sueldos altos firmados como apuesta de proyección, todavía sin consolidar el rendimiento. Casos como Jorrel Hato (20, Chelsea, 120.000€/sem)\*\* o **Leny Yoro (20, Manchester United, 115.000€/sem)** ilustran este situación: clubes top que apuestan económicamente por jóvenes promesas.
+
+### Top 10 mejores chollos del mercado
+
+Identificamos los infrapagados más interesantes: aquellos con la **mejor relación rating/salario** dentro de su cluster. Son los jugadores que están aportando un rendimiento muy alto a un coste muy bajo.
+
+Para construir el ranking, calculamos un **índice de eficiencia** que combina dos factores: cuanto más alto el rating relativo a su cluster y más bajo el salario relativo a su cluster, mejor chollo es. La fórmula es simple: `pct_rating - pct_salario`. Un valor cercano a 1 indica que el jugador está en lo más alto de rendimiento y en lo más bajo de salario simultáneamente.
+
+```{r}
+top_chollos <- df_outliers %>%
+  filter(estado == "Infrapagado") %>%
+  mutate(eficiencia = round(pct_rating - pct_salario, 2)) %>%
+  arrange(desc(eficiencia)) %>%
+  select(jugador, equip, lliga, cluster_nombre,
+         edad, rating, salario_semanal, eficiencia) %>%
+  head(10)
+
+print(top_chollos)
+```
+
+El ranking confirma con fuerza la hipótesis principal del análisis. Los 10 jugadores destacados tienen una edad media de **23 años**, todos por debajo de 26, lo que reafirma que los infrapagados son sistemáticamente jóvenes promesas con contratos firmados antes de su explosión deportiva.
+
+Dos patrones llamativos emergen del listado:
+
+-   **Predominio de defensas centrales jóvenes (4 de 10).** El mercado de centrales jóvenes parece especialmente ineficiente, con perlas accesibles a precios muy bajos.
+-   **Concentración en clubes modestos.** Como, Cagliari, Mainz, Lens, Brentford, Bournemouth y Brighton aparecen repetidamente, mientras que ningún jugador del top 10 milita en los gigantes europeos. Esto refleja la dinámica de mercado: los grandes clubes fichan a estos talentos cuando ya han mostrado su nivel, momento en el que sus salarios se ajustan al alza y dejan de ser chollos.
+
+### Boxplot múltiple por cluster: rendimiento y salario
+
+Para cada cluster, dibujamos dos boxplots lado a lado: uno con la distribución del rendimiento (rating) y otro con la del salario semanal. Esta visualización permite comparar de un vistazo qué tipos de perfil concentran los mayores rendimientos y salarios.
+
+```{r boxplot-rendimiento-salario, fig.width=11, fig.height=5}
+library(patchwork)
+
+# Boxplot 1 - Rendimiento (rating)
+p1 <- ggplot(df_campo, aes(x = cluster_nombre, y = rating, fill = cluster_nombre)) +
+  geom_boxplot(alpha = 0.8) +
+  labs(title = "Rendimiento por cluster",
+       x = NULL, y = "Rating") +
+  theme_minimal() +
+  theme(legend.position = "none",
+        axis.text.x = element_text(angle = 30, hjust = 1))
+
+# Boxplot 2 - Salario semanal (escala log)
+p2 <- ggplot(df_campo %>% filter(!is.na(salario_semanal)),
+             aes(x = cluster_nombre, y = salario_semanal, fill = cluster_nombre)) +
+  geom_boxplot(alpha = 0.8) +
+  scale_y_log10(labels = scales::comma) +
+  labs(title = "Salario semanal por cluster",
+       x = NULL, y = "Salario semanal (€, escala log)") +
+  theme_minimal() +
+  theme(legend.position = "none",
+        axis.text.x = element_text(angle = 30, hjust = 1))
+
+p1 + p2
+```
+
+**En cuanto al rendimiento**, los creativos/mediapuntas presentan la mediana más alta, seguidos por defensas centrales y mediocampistas, y, sorprendentemente, los atacantes en último lugar.
+
+**En cuanto al salario**, los creativos lideran también la jerarquía económica, seguidos por los atacantes, y, en posiciones similares, defensas centrales y mediocampistas.
+
+La conclusión más relevante es que **los creativos son el único perfil que lidera en ambas dimensiones simultáneamente**: rinden más y cobran más, lo que confirma que el mercado los valora con coherencia respecto a su aportación.
+
+En el otro extremo, los **atacantes** son el caso más singular: ocupan el segundo puesto en salario pero el último en rating. Esto sugiere que el mercado retribuye al atacante **por encima de lo que su rating sugiere**, lo cual tiene sentido futbolístico: una métrica como el rating no captura plenamente el valor real del gol, que es la acción más decisiva del juego, mientras que el mercado sí lo valora.
+
+Los **defensas centrales y mediocampistas** se sitúan en posiciones intermedias en rendimiento y en la parte baja del salario, reflejando su rol estructural en el mercado, ya que se trata de perfiles esenciales pero más abundantes y por tanto menos costosos.
+
+### Posición ideal: clusters esperables vs fuera de posición
+
+Para cada cluster identificamos las **posiciones esperables**: aquellas que representan al menos un 20% del cluster. Después, para cada jugador, comprobamos si su posición real es esperable en su cluster. Si no lo es, marcamos al jugador como "fuera de posición" y le buscamos los clusters donde sí encajaría según su posición real.
+
+```{r}
+UMBRAL <- 20
+
+posiciones_esperables <- df_campo %>%
+  group_by(cluster_nombre, posicion) %>%
+  summarise(n = n(), .groups = "drop_last") %>%
+  mutate(pct = round(n / sum(n) * 100, 1)) %>%
+  filter(pct >= UMBRAL) %>%
+  ungroup() %>%
+  select(cluster_nombre, posicion_esperable = posicion, pct_en_cluster = pct)
+
+print(posiciones_esperables)
+```
+
+```{r}
+df_campo <- df_campo %>%
+  rowwise() %>%
+  mutate(
+    encaja = posicion %in% posiciones_esperables$posicion_esperable[
+      posiciones_esperables$cluster_nombre == cluster_nombre
+    ]
+  ) %>%
+  ungroup() %>%
+  mutate(estado_posicion = ifelse(encaja, "Encajado", "Fuera de posición"))
+
+df_campo %>%
+  count(cluster_nombre, estado_posicion) %>%
+  pivot_wider(names_from = estado_posicion, values_from = n, values_fill = 0)
+```
+
+La tabla anterior solo dice cuántos jugadores están fuera de posición, pero no muestra el tipo de desajuste. Para verlo claramente, cruzamos cluster con posición real, marcando solo las celdas que corresponden a "fuera de posición":
+
+```{r}
+df_campo %>%
+  filter(estado_posicion == "Fuera de posición") %>%
+  count(cluster_nombre, posicion) %>%
+  pivot_wider(names_from = posicion, values_from = n, values_fill = 0) %>%
+  print()
+```
+
+```{r}
+
+# Para los jugadores fuera de posición, identificamos en qué clusters su posición real es esperable
+
+clusters_naturales <- posiciones_esperables %>%
+  group_by(posicion_esperable) %>%
+  summarise(clusters_naturales = paste(cluster_nombre, collapse = " / "),
+            .groups = "drop")
+
+df_fuera <- df_campo %>%
+  filter(estado_posicion == "Fuera de posición") %>%
+  left_join(clusters_naturales, by = c("posicion" = "posicion_esperable")) %>%
+  select(jugador, equip, posicion, cluster_nombre,
+         clusters_naturales, edad, rating, salario_semanal) %>%
+  arrange(cluster_nombre, posicion)
+
+print(df_fuera, n = Inf)
+```
+
+### Conclusiones del análisis de posición ideal
+
+De los 1.341 jugadores, 105 (8%) muestran un perfil estadístico que **no encaja con su posición normal**. Es decir, en sus métricas se parecen más a otro tipo de jugador del que oficialmente se les considera. Encontramos cinco patrones diferenciados:
+
+-   **53 atacantes con perfil de mediocampista/lateral.** Es el grupo más numeroso. Son atacantes que en realidad funcionan como extremos trabajadores o delanteros que combinan más que finalizan. Casos representativos: Antoine Griezmann (Atlético), Vitinha (Genoa), Buendía (Aston Villa), Kolo Muani (Tottenham).
+
+-   **24 mediocampistas con perfil de defensa central.** Pivotes y mediocentros defensivos puros cuyas estadísticas se parecen a las de un central. Ejemplos: Martín Zubimendi (Real Sociedad), Casadei (Torino), Jobe Bellingham (Dortmund).
+
+-   **16 mediocampistas con perfil de atacante.** Mediapuntas y segundos delanteros catalogados como mediocentros pero que rinden como atacantes. Destaca **Adrien Rabiot (Milan)** o Karim Adeyemi (Dortmund).
+
+-   **9 defensas con perfil de atacante.** Casos llamativos como **Levi Colwill (Chelsea)** o Yukinari Sugawara.
+
+-   **3 defensas con perfil de creativo.** La rareza estadística más extrema. Solo aparecen tres jugadores: **Konrad Laimer (Bayern), Nuno Mendes (PSG) y Oso (Sevilla)**. Son centrales o laterales con perfil de mediapunta.
+
+Estos casos son interesantes desde el punto de vista deportivo porque revelan que **la posición normal de un jugador no siempre refleja su función real en el campo**, lo cual puede ayudar a un entrenador a utilizar a ese futbolista en otro rol distinto.
+
+### Top jugadores más fuera de posición
+
+Para identificar los casos más extremos, calculamos para cada jugador "fuera de posición" dos distancias:
+
+1.  **Distancia al centroide de su cluster actual:** qué tan lejos está del perfil promedio del cluster donde el algoritmo lo ha colocado.
+2.  **Distancia al centroide del cluster donde le correspondería por su posición nominal:** qué tan lejos está del perfil "esperable" para alguien de su posición.
+
+El **score de atipicidad** es la diferencia: `distancia_al_cluster_esperado − distancia_al_cluster_actual`. Cuanto más positivo, más "fuera de posición" está: significa que el jugador está mucho más cerca del perfil del cluster donde ha caído que del perfil que le tocaría por su posición.
+
+Para cada jugador fuera de posición, además, mostramos cuál es el **cluster donde sí encajaría** según su posición real.
+
+```{r}
+# Calculamos los centroides de cada cluster en el espacio escalado
+centroides <- mat_A %>%
+  mutate(cluster_nombre = df_campo$cluster_nombre) %>%
+  group_by(cluster_nombre) %>%
+  summarise(across(everything(), mean), .groups = "drop")
+
+# Función para calcular distancia euclídea entre un jugador y un centroide
+distancia_a_centroide <- function(fila_jugador, fila_centroide) {
+  sqrt(sum((fila_jugador - fila_centroide)^2))
+}
+
+# Para cada jugador fuera de posición, calculamos las dos distancias
+df_fuera_ranking <- df_campo %>%
+  mutate(idx = row_number()) %>%
+  filter(estado_posicion == "Fuera de posición") %>%
+  rowwise() %>%
+  mutate(
+    # Cluster esperado según su posición nominal
+    cluster_esperado = posiciones_esperables %>%
+      filter(posicion_esperable == posicion) %>%
+      slice(1) %>%
+      pull(cluster_nombre),
+    
+    # Distancia al centroide de su cluster actual
+    dist_actual = distancia_a_centroide(
+      as.numeric(mat_A[idx, ]),
+      as.numeric(centroides[centroides$cluster_nombre == cluster_nombre, -1])
+    ),
+    
+    # Distancia al centroide del cluster donde sí encajaría
+    dist_esperada = distancia_a_centroide(
+      as.numeric(mat_A[idx, ]),
+      as.numeric(centroides[centroides$cluster_nombre == cluster_esperado, -1])
+    ),
+    
+    score_atipico = round(dist_esperada - dist_actual, 2)
+  ) %>%
+  ungroup() %>%
+  arrange(desc(score_atipico)) %>%
+  select(jugador, equip, lliga, posicion,
+         cluster_nombre, cluster_esperado,
+         edad, rating, salario_semanal, score_atipico)
+
+print(df_fuera_ranking, n = 15)
+```
+
+El patrón dominante es claro: **14 de los 15 casos son mediocampistas catalogados como tales pero que rinden estadísticamente como defensas centrales**. Son pivotes posicionales cuyo perfil de juego es indistinguible del de un central clásico.
+
+El único caso destacado fuera de este patrón es **Nuno Mendes (PSG, 209.000€/sem)**: lateral izquierdo cuyo perfil estadístico encaja en el cluster de Creativos/mediapuntas.
+
+### Matriz de correlaciones — porteros
+
+Calculamos la matriz de correlaciones entre todas las variables numéricas de `df_porteros` (excluyendo metadato como salario, edad, valor de mercado y minutos jugados), para identificar redundancias antes del clustering.
+
+```{r}
+library(corrplot)
+
+vars_metadato_gk <- c("market_value_eur", "salario_semanal", "salario_anual",
+                      "minutes_played", "edad", "altura_cm", "similitud")
+
+vars_porteros <- df_porteros %>%
+  select(where(is.numeric)) %>%
+  select(-any_of(vars_metadato_gk)) %>%
+  names()
+
+cat("Variables candidatas:", length(vars_porteros), "\n")
+cat(paste(vars_porteros, collapse = ", "), "\n\n")
+
+mat_cor_gk <- df_porteros %>%
+  select(all_of(vars_porteros)) %>%
+  cor(use = "pairwise.complete.obs")
+
+corrplot(mat_cor_gk,
+         method = "color",
+         type   = "upper",
+         order  = "hclust",
+         tl.col = "black",
+         tl.cex = 0.8,
+         tl.srt = 45,
+         diag   = FALSE)
+```
+
+### Pares más correlacionados — porteros
+
+```{r}
+pares_gk <- which(abs(mat_cor_gk) > 0.6 & abs(mat_cor_gk) < 1, arr.ind = TRUE)
+
+if (nrow(pares_gk) > 0) {
+  pares_df_gk <- tibble(
+    var1 = rownames(mat_cor_gk)[pares_gk[, 1]],
+    var2 = colnames(mat_cor_gk)[pares_gk[, 2]],
+    cor  = round(mat_cor_gk[pares_gk], 3)
+  ) %>%
+    filter(var1 < var2) %>%
+    arrange(desc(abs(cor)))
+  print(pares_df_gk)
+} else {
+  cat("Ningún par con |r| > 0.6\n")
+}
+```
+
+### Selección final de variables
+
+```{r seleccion-final-porteros}
+elegidas_gk <- c(
+  # Eficacia 
+  "save_percentage", "goals_prevented_p90", "penalty_save_%",
+  # Juego con los pies 
+  "pass_accuracy", "long_ball_accuracy",
+  # Salidas
+  "high_claims_p90", "acted_as_sweeper_p90",
+  # Errores 
+  "error_led_to_goal_p90"
+)
+
+cat("Total variables seleccionadas:", length(elegidas_gk), "\n")
+```
+
+### Estandarización y clustering jerárquico
+
+Aplicamos la misma metodología que con los jugadores de campo: estandarización Z-score de las 8 variables y clustering jerárquico aglomerativo con el método de Ward, que minimiza el incremento de varianza intra-cluster en cada fusión.
+
+```{r}
+# Escalado Z-score
+mat_gk <- df_porteros %>%
+  select(all_of(elegidas_gk)) %>%
+  scale() %>%
+  as.data.frame()
+
+# Distancias euclídeas y clustering jerárquico (Ward)
+dist_gk <- dist(mat_gk, method = "euclidean")
+hc_gk   <- hclust(dist_gk, method = "ward.D2")
+
+# Dendrograma
+plot(hc_gk,
+     labels = FALSE,
+     hang   = -1,
+     main   = "Dendrograma — Porteros (Ward)",
+     xlab   = "Porteros",
+     ylab   = "Distancia (varianza acumulada)")
+```
+
+### Decisión del k para porteros
+
+```{r koptJER, fig.width=8, fig.height=3.5}
+
+midist <- dist(mat_gk, method = "euclidean")
+
+p1 <- fviz_nbclust(x = mat_gk, FUNcluster = hcut, method = "silhouette",
+                   hc_method = "ward.D2", k.max = 10, verbose = FALSE,
+                   diss = midist) +
+  labs(title = "Silhouette por k")
+
+p2 <- fviz_nbclust(x = mat_gk, FUNcluster = hcut, method = "wss",
+                   hc_method = "ward.D2", k.max = 10, verbose = FALSE,
+                   diss = midist) +
+  labs(title = "WSS (variabilidad intra-cluster) por k")
+
+grid.arrange(p1, p2, nrow = 1)
+```
+
+### Asignación de clusters a los porteros
+
+Cortamos el dendrograma a k=3 y añadimos la etiqueta de cluster a cada portero.
+
+```{r}
+clusters_gk <- cutree(hc_gk, k = 3)
+
+df_porteros <- df_porteros %>%
+  mutate(cluster = clusters_gk)
+
+# Tamaños de los clusters
+df_porteros %>%
+  count(cluster) %>%
+  mutate(pct = round(n / sum(n) * 100, 1)) %>%
+  print()
+```
+
+### Perfiles medios de los clusters de porteros
+
+```{r perfiles-grafico, fig.width=10, fig.height=5}
+
+mediasCluster <- aggregate(mat_gk, by = list("cluster" = df_porteros$cluster), mean)[,-1]
+rownames(mediasCluster) <- paste0("c", 1:3)
+
+colores <- rainbow(4)
+matplot(t(mediasCluster),
+        type = "l", col = colores,
+        ylab = "Z-score medio", xlab = "", lwd = 2,
+        lty = 1, main = "Perfil medio de los clusters", xaxt = "n")
+axis(side = 1, at = 1:ncol(mat_gk), labels = colnames(mat_gk), las = 2, cex.axis = 0.7)
+legend("topleft", paste0("Cluster ", 1:3), col = colores, lwd = 2, ncol = 2, bty = "n")
+abline(h = 0, lty = 2, col = "gray60")
+```
+
+Al examinar los perfiles medios de los 3 clusters resultantes, vemos que:
+
+El **cluster 2 (10 porteros) es superior en prácticamente todas las dimensiones**, mientras que el **cluster 3 (8 porteros) es inferior en casi todas** y el **cluster 1 (103 porteros, 85% del total)** representa el portero medio.
+
+La separación se produce, por tanto, **por nivel global de rendimiento (élite, normal, débil)** y no por **estilo de juego**, que era el resultado que esperábamos obtener. Esto ocurre porque los porteros de mayor nivel tienden a ser buenos en todas las dimensiones simultáneamente.
+
+Por lo tanto, la conclusión es clara: con 121 jugadores y la naturaleza tan homogénea de la posición de portero, no hay suficiente diferenciación estadística para que el clustering produzca perfiles de guardametas futbolísticamente útiles, por lo que no tiene sentido continuar con este análisis.
+
+

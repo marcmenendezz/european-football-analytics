@@ -1,0 +1,489 @@
+---
+title: "Diferenciación de estilos de juego en las 5 grandes ligas europeas"
+author: "Raül Casanova Arlandis, Marc Menéndez Zaragozá y Damià Puigcerver Llorens"
+output:
+  pdf_document: default
+  html_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = FALSE,
+  message = FALSE,
+  warning = FALSE,
+  fig.align = "center"
+)
+```
+
+```{r, include=FALSE}
+library(corrplot)
+library(tidyverse)
+library(dplyr)
+library(factoextra)
+library(cluster)
+library(mclust)
+library(tidyr)
+library(ggplot2)
+library(fmsb)
+```
+
+# Objetivo 1: Estilo de juego
+
+## Carga de la base de datos
+
+En primer lugar, cargamos la base de datos `estadisticas_top5_europa.csv`, que contiene 192 observaciones correspondientes a los equipos de las cinco grandes ligas europeas (LaLiga, Premier League, Serie A, Bundesliga y Ligue 1) en las temporadas 2024/25 y 2025/26, con 132 variables de rendimiento por equipo. Tratamos como valores perdidos las cadenas vacías.
+
+```{r}
+df_estilos_juego <- read_delim(
+  "bbdd_def/estadisticas_top5_europa.csv",
+  delim = ";",
+  na = c("", "NA", "N/A", "-", "--")
+)
+```
+
+## Definición de dimensiones
+
+Vamos a establecer unos criterios que definen el valor de cada dimensión. Los criterios son: `posesión`, `verticalidad`, `creación`, `defensa`, `riesgo` y `fase táctica`. Según los valores que tome cada dimensión para cada observación, se le establecerá un estilo de juego u otro a cada equipo.
+
+## Creación dimensiones
+
+Para reducir la dimensionalidad y facilitar la interpretación, agrupamos las variables originales en seis dimensiones conceptuales que capturan ejes reconocibles del estilo de juego: posesión (volumen de pase y control del balón en fases de construcción), verticalidad (progresión del balón hacia campo rival), creación (generación de ocasiones de peligro), defensa (capacidad de recuperación y solidez defensiva), riesgo (pérdidas de balón asumidas en zonas comprometidas) y fase táctica (distribución del juego entre posesión, transiciones y segundas jugadas). Para cada observación calcularemos un score por dimensión, y esos seis scores serán la base del clustering.
+
+```{r}
+d1 <- c("Equipo", "Liga", "Temporada",
+  "Total successful passes from own box",
+  "Total successful passes from 1st third",
+  "Total successful passes from 2nd third",
+  "Offensive touches in phase Ball possession",
+  "Defensive touches in phase Out of Possession",
+  "Total successful passes by low pass"
+)
+
+d2 <- c("Equipo", "Liga", "Temporada",
+"Expected Threat",
+"Progressive passes (PrgP)",
+"Progressive carries (PrgC)",
+"Progressive passes received (PrgR)",
+"Initiate dangerous attacks",
+"Succesful dribbles",
+"Xg total",
+"Open play Xg",
+"Number of offensive actions into the opponent's box",
+"Number of offensive receptions in opponent's box",
+"Total successful passes from opponents box",
+"Shots on Goal"
+)
+
+
+d3 <- c("Equipo", "Liga", "Temporada",
+  "Expected Threat Against",
+  "Defensive stability",
+  "Interception",
+  "Tackles",
+  "Ball regains total",
+  "Ball regains in final third of pitch",
+  "Ground duels won %"
+)
+
+d4 <- c("Equipo", "Liga", "Temporada",
+  "Critical ball losses",
+  "Ball losses total",
+  "Ball losses in own box",
+  "Ball losses in final third",
+  "Ball losses in second third"
+)
+
+
+d5 <- c("Equipo", "Liga", "Temporada",
+  "Offensive touches in phase Attacking Transition",
+  "Offensive touches in phase Ball possession",
+  "Defensive touches in phase Defensive Transition",
+  "Offensive touches in phase Second Balls"
+)
+
+df_d1 <- df_estilos_juego %>% select(all_of(d1))
+df_d2 <- df_estilos_juego %>% select(all_of(d2))
+df_d3 <- df_estilos_juego %>% select(all_of(d3))
+df_d4 <- df_estilos_juego %>% select(all_of(d4))
+df_d5 <- df_estilos_juego %>% select(all_of(d5))
+```
+
+## Normalización (z-score)
+
+Las variables están expresadas en unidades heterogéneas y con magnitudes distintas, por lo que estandarizamos cada una mediante z-score. Lo hacemos agrupando por liga y temporada, de modo que cada valor se interpreta relativo a su competición y campaña; así evitamos que diferencias estructurales entre ligas (ritmo de juego, número de partidos, estilo medio) contaminen la comparación entre equipos. Para aquellas variables donde un valor alto indica un comportamiento "negativo" (por ejemplo, Expected Threat Against o las pérdidas de balón), invertimos el signo multiplicando por –1 tras el z-score, de manera que en todas las variables "más alto = más del concepto de la dimensión". Finalmente, el score de cada dimensión se calcula como la media aritmética de los z-scores de sus variables.
+
+```{r}
+zscore <- function(x) (x - mean(x, na.rm = TRUE)) / sd(x, na.rm = TRUE)
+
+df_d1_z <- df_d1 %>%
+  group_by(Liga, Temporada) %>%
+  mutate(across(where(is.numeric), zscore)) %>%
+  ungroup() %>%
+  mutate(score_d1 = rowMeans(select(., where(is.numeric)), na.rm = TRUE))
+
+df_d2_z <- df_d2 %>%
+  group_by(Liga, Temporada) %>%
+  mutate(across(where(is.numeric), zscore)) %>%
+  ungroup() %>%
+  mutate(score_d2 = rowMeans(select(., where(is.numeric)), na.rm = TRUE))
+
+df_d3_z <- df_d3 %>%
+  group_by(Liga, Temporada) %>%
+  mutate(across(where(is.numeric), zscore)) %>%
+  ungroup() %>%
+  mutate(`Expected Threat Against` = `Expected Threat Against` * -1) %>%
+  mutate(score_d3 = rowMeans(select(., where(is.numeric)), na.rm = TRUE))
+
+df_d4_z <- df_d4 %>%
+  group_by(Liga, Temporada) %>%
+  mutate(across(where(is.numeric), zscore)) %>%
+  ungroup() %>%
+  mutate(score_d4 = rowMeans(select(., where(is.numeric)), na.rm = TRUE))
+
+df_d5_z <- df_d5 %>%
+  group_by(Liga, Temporada) %>%
+  mutate(across(where(is.numeric), zscore)) %>%
+  ungroup() %>%
+  mutate(score_d5 = rowMeans(select(., where(is.numeric)), na.rm = TRUE))
+
+df_clustering <- tibble(
+  Equipo    = df_estilos_juego$Equipo,
+  Liga      = df_estilos_juego$Liga,
+  Temporada = df_estilos_juego$Temporada,
+  score_d1  = df_d1_z$score_d1, 
+  score_d2  = df_d2_z$score_d2,  
+  score_d3  = df_d3_z$score_d3,  
+  score_d4  = df_d4_z$score_d4,  
+  score_d5  = df_d5_z$score_d5   
+)
+```
+
+## Clustering
+
+Antes de realizar el clustering, vamos a revisar 3 cosas: cuántas observaciones perdemos por faltantes, cómo se distribuyen los scores y si hay scores redundantes (correlaciones muy altas entre ellos).
+
+### Control de NAs
+
+```{r}
+cat("Observaciones totales:", nrow(df_clustering), "\n")
+cat("Observaciones con algún score NA:", sum(!complete.cases(df_clustering %>% select(starts_with("score")))), "\n")
+
+df_clustering %>%
+  filter(!complete.cases(select(., starts_with("score")))) %>%
+  dplyr::count(Liga, Temporada)
+```
+
+### Distribución de cada score
+
+```{r}
+df_clustering %>%
+  select(starts_with("score")) %>%
+  pivot_longer(everything(), names_to = "score", values_to = "valor") %>%
+  ggplot(aes(x = valor)) +
+  geom_histogram(bins = 25, fill = "steelblue", color = "white") +
+  facet_wrap(~ score, scales = "free") +
+  theme_minimal()
+```
+
+### Matriz de correlación de las dimensiones
+
+```{r}
+mat_cor <- df_clustering %>%
+  select(starts_with("score")) %>%
+  drop_na() %>%
+  cor()
+
+corrplot(mat_cor, method = "color", type = "upper",
+         addCoef.col = "black", tl.col = "black",
+         number.cex = 0.9, tl.cex = 0.9,
+         mar = c(0,0,1,0))
+```
+
+### Selección del número de clusters
+
+Ahora preparamos la matriz final y usamos tres criterios complementarios para elegir `k`: el método del codo (WSS), la silhouette media y el gap statistic. No siempre coinciden; buscamos un `k` que sea razonable en al menos dos de los tres y que además tenga sentido interpretativo (idealmente entre 3 y 6 estilos).
+
+```{r}
+set.seed(123)
+
+matriz_clustering <- df_clustering %>%
+  select(starts_with("score")) %>%
+  drop_na()
+
+df_clustering_completo <- df_clustering %>%
+  drop_na(starts_with("score"))
+```
+
+#### Método del codo
+
+```{r, fig.width=5, fig.height=3}
+fviz_nbclust(matriz_clustering, kmeans, method = "wss", k.max = 10)
+```
+
+#### Sihoutte media
+
+```{r, fig.width=5, fig.height=3}
+fviz_nbclust(matriz_clustering, kmeans, method = "silhouette", k.max = 10)
+```
+
+#### Gap statistic
+
+```{r, fig.width=5, fig.height=3}
+fviz_nbclust(matriz_clustering, kmeans, method = "gap_stat",
+             k.max = 10, nboot = 50)
+```
+
+Los tres criterios no coinciden en un mismo valor de `k`. El `método del codo` muestra una inflexión clara entre `k=3` y `k=4`, a partir de la cual las mejoras en la suma de cuadrados intra-cluster se vuelven marginales. La `silhouette media` alcanza su máximo en `k=2` (0.34) y desciende al aumentar `k`; esto sugiere que la separación más limpia se obtiene partiendo los equipos en dos grandes grupos. Finalmente, el `gap statistic` presenta su máximo en `k=1` y un patrón irregular, afirmando la idea de que los datos no contienen clusters naturales fuertemente diferenciados.
+
+En conjunto, los tres indicadores describen un fenómeno coherente: los estilos de juego en el fútbol de élite varían de forma gradual más que categórica. Los equipos no caen en arquetipos, sino que se distribuyen a lo largo de ejes continuos (posesión–verticalidad, control–riesgo, bloque alto–bloque bajo).
+
+Dado este contexto, la elección del número de clusters pasa a ser una decisión interpretativa. Optamos por `k=4` por las siguientes razones:
+
+-   Es el valor respaldado por el método del codo, que marca el punto a partir del cual la ganancia de información se estanca.
+
+-   Su silhouette ($\approx 0.25$) es solo ligeramente inferior a la de `k=2` y se mantiene en el mismo rango que los demás valores intermedios, por lo que no perdemos prácticamente calidad de separación.
+
+-   Ofrece una tipología con grano suficiente para que el análisis aporte valor descriptivo. Una partición en `k=2` se limitaría a distinguir equipos dominantes de equipos dominados, perdiendo matices relevantes; con `k=4` podemos aspirar a capturar arquetipos más ricos variados, que es el objetivo del análisis.
+
+-   Valores `$k\geq$5` no mejoran ni el codo ni la silhouette, por lo que añadirían clusters sin ningún tipo de ganancia.
+
+Establecemos por tanto `k=4` como número de clusters para el resto del análisis.
+
+```{r}
+k_optimo <- 4
+```
+
+### Clustering jerárquico
+
+```{r}
+dist_euclidea <- dist(matriz_clustering, method = "euclidean")
+hc_ward <- hclust(dist_euclidea, method = "ward.D2")
+
+fviz_dend(hc_ward, k = k_optimo,
+          cex = 0.5, rect = TRUE, rect_fill = TRUE)
+
+cluster_hc <- cutree(hc_ward, k = k_optimo)
+```
+
+### K-means
+
+```{r, fig.width=6, fig.height=4}
+set.seed(123)
+km <- kmeans(matriz_clustering, centers = k_optimo, nstart = 50, iter.max = 100)
+cluster_km <- km$cluster
+
+fviz_cluster(
+  km,
+  data = matriz_clustering,
+  geom = "point",
+  ellipse.type = "norm",
+  palette = c("#1f77b4", "#ff7f0e", "#2ca02c", "#d62728"),
+  ggtheme = theme_minimal(),
+)
+```
+
+### Comparación entre clusterings
+
+```{r}
+tabla_comparacion <- table(Jerarquico = cluster_hc, Kmeans = cluster_km)
+print(tabla_comparacion)
+```
+
+### Índice de Rand ajustado
+
+```{r}
+ari <- adjustedRandIndex(cluster_hc, cluster_km)
+cat("Adjusted Rand Index entre ambos métodos:", round(ari, 3), "\n")
+```
+
+```{r}
+df_clustering_completo <- df_clustering_completo %>%
+  mutate(cluster_hc = factor(cluster_hc),
+         cluster_km = factor(cluster_km))
+```
+
+### Decisión número de clusters
+
+La comparación entre los dos algoritmos arroja un Rand Index de 0.44, un acuerdo moderado-débil. La tabla de contingencia muestra dos patrones: zonas de fuerte coincidencia entre métodos (el cluster jerárquico 3 se solapa con el k-means 4, y el k-means 2 deriva del jerárquico 1), y zonas de desacuerdo en los equipos situados en el "centro" del espacio de estilos. Este comportamiento es coherente con lo ya observado en el diagnóstico: los estilos de juego son un continuo, y cuando no existen clusters naturales marcados, la partición concreta depende de la geometría de cada algoritmo.
+
+Además, el clustering jerárquico produce un grupo muy pequeño (14 equipos) que recoge los casos extremos (normalmente equipos de posesión y ataque dominantes tipo Manchester City o Bayern), mientras que k-means distribuye los equipos en cuatro grupos de tamaño más equilibrado (entre 23 y 63 equipos cada uno), más adecuados para describir tendencias de estilo.
+
+Por estas razones, adoptamos k-means como método definitivo para el resto del análisis. Los outliers se integrarán en el cluster que corresponda según su perfil global, en lugar de formar un grupo aislado de pocos casos.
+
+## Caracterización
+
+Una vez obtenida la partición en 4 grupos con k-means, pasamos a describir el perfil de cada cluster. Para ello calculamos la media de los 5 scores en cada grupo, lo que nos permite identificar qué dimensiones están representadas en cada estilo.
+
+### Perfil medio de clusteres
+
+```{r}
+df_caracterizacion <- df_clustering_completo %>%
+  rename(
+    posesion     = score_d1,
+    ataque       = score_d2,
+    defensa      = score_d3,
+    riesgo       = score_d4,
+    fase_tactica = score_d5
+  )
+
+perfil_clusters <- df_caracterizacion %>%
+  group_by(cluster_km) %>%
+  summarise(
+    n = n(),
+    across(c(posesion, ataque, defensa, riesgo, fase_tactica),
+           ~ round(mean(.x, na.rm = TRUE), 2))
+  ) %>%
+  arrange(cluster_km)
+
+print(perfil_clusters)
+```
+
+Cada valor representa la posición media del cluster en ese eje (en z-scores, así que 0 = media de la liga/temporada, \>0 = por encima, \<0 = por debajo).
+
+#### Mapa de calor de los perfiles
+
+```{r}
+perfil_long <- perfil_clusters %>%
+  select(-n) %>%
+  pivot_longer(-cluster_km, names_to = "dimension", values_to = "valor") %>%
+  mutate(
+    dimension = factor(dimension,
+                       levels = c("posesion", "ataque", "defensa",
+                                  "riesgo", "fase_tactica"))
+  )
+
+ggplot(perfil_long, aes(x = dimension, y = factor(cluster_km), fill = valor)) +
+  geom_tile(color = "white", linewidth = 0.5) +
+  geom_text(aes(label = sprintf("%.2f", valor)), size = 4) +
+  scale_fill_gradient2(low = "#2166ac", mid = "white", high = "#b2182b",
+                       midpoint = 0, name = "z-score medio") +
+  labs(title = "Perfil medio de cada cluster",
+       subtitle = "Valores positivos = por encima de la media de su liga/temporada",
+       x = NULL, y = "Cluster") +
+  theme_minimal() +
+  theme(panel.grid = element_blank())
+```
+
+### Radar chart por cluster
+
+```{r}
+
+
+scores_range <- perfil_clusters %>%
+  select(posesion, ataque, defensa, riesgo, fase_tactica)
+
+max_vals <- apply(scores_range, 2, max)
+min_vals <- apply(scores_range, 2, min)
+
+rango <- max(abs(max_vals), abs(min_vals)) * 1.1
+
+radar_data <- rbind(
+  rep(rango, 5),
+  rep(-rango, 5),
+  scores_range
+)
+rownames(radar_data) <- c("max", "min", paste("Cluster", 1:4))
+
+
+par(mfrow = c(2, 2), mar = c(1, 1, 2, 1))
+
+colores <- c("#1f77b4", "#ff7f0e", "#2ca02c", "#d62728")
+
+for (i in 1:4) {
+  datos_cluster <- radar_data[c(1, 2, i + 2), ]
+  radarchart(datos_cluster,
+             axistype = 1,
+             pcol = colores[i],
+             pfcol = scales::alpha(colores[i], 0.4),
+             plwd = 2,
+             cglcol = "grey70", cglty = 1, cglwd = 0.6,
+             axislabcol = "grey40",
+             vlcex = 0.9,
+             title = paste0("Cluster ", i,
+                            " (n=", perfil_clusters$n[i], ")"))
+}
+par(mfrow = c(1, 1))
+```
+
+### Equipos representativos
+
+```{r}
+matriz_km <- df_caracterizacion %>%
+  select(posesion, ataque, defensa, riesgo, fase_tactica) %>%
+  as.matrix()
+
+centroides <- km$centers
+colnames(centroides) <- c("posesion", "ataque", "defensa", "riesgo", "fase_tactica")
+
+distancias <- sapply(1:nrow(matriz_km), function(i) {
+  cl <- as.integer(df_caracterizacion$cluster_km[i])
+  sqrt(sum((matriz_km[i, ] - centroides[cl, ])^2))
+})
+
+df_caracterizacion <- df_caracterizacion %>%
+  mutate(dist_centroide = distancias)
+
+representativos <- df_caracterizacion %>%
+  group_by(cluster_km) %>%
+  slice_min(dist_centroide, n = 5) %>%
+  select(cluster_km, Equipo, Liga, Temporada, dist_centroide) %>%
+  arrange(cluster_km, dist_centroide)
+
+print(representativos, n = Inf)
+
+print(km$centers)
+```
+
+## Conclusiones finales del objetivo
+
+### Resumen general
+
+A partir de una base de datos de 192 observaciones (equipos de las 5 grandes ligas europeas a lo largo de las temporadas 24/25 y 25/26) y 132 variables de rendimiento, hemos construido unos estilos de juego:
+
+### Tipología obtenida
+
+El análisis identifica cuatro estilos de juego diferenciados en el fútbol europeo de élite:
+
+*Cluster 1 — Intensidad y presión (n=51)*. El cluster más interesante del análisis. No se define por tener o no el balón (posesión y ataque en torno a la media), sino por un alto volumen de actividad sin el balón: mucha defensa (+0.51), muchas pérdidas/riesgo asumido (+0.44) y gran peso de fases de transición y segundas jugadas (+0.48). Encaja con el arquetipo de equipo intenso, presionante y vertical. Representantes: Real Sociedad, Athletic, RB Leipzig y Rayo Vallecano, todos ellos ejemplos reconocibles de este estilo en el fútbol europeo actual.
+
+*Cluster 2 — Élite ofensiva de control (n=23).* Es el arquetipo del equipo dominante. Presenta posesión muy alta (+0.93) y, sobre todo, valores de ataque extremadamente altos (+1.68), combinados con muy pocas pérdidas de balón (-0.50). Son equipos que generan peligro sistemáticamente sin ceder el control. Los representativos más cercanos al centroide son Inter 24/25, Real Madrid 25/26, Liverpool 25/26, Barcelona 24/25 y Juventus 25/26: los grandes de Europa con proyectos ofensivos consolidados.
+
+*Cluster 3 — Posesión propositiva (n=41).* Equipos que tienen el balón (+0.45) y atacan (+0.31), pero sin llegar al nivel dominante del cluster 2, y con una clara fragilidad defensiva (-0.48). Son equipos que buscan proponer y juegan adelantados, pero sin la solidez ni la finalización de la élite. Representantes: Celta, Napoli 24/25, Chelsea 24/25, Girona 25/26, Lille.
+
+
+*Cluster 4 — Bloque bajo reactivo (n=63).* Equipos sometidos en el juego: poca posesión (-0.54), ataque muy pobre (-0.80) y baja actividad en transiciones. A diferencia del cluster 1, no compensan la falta de dominio con una intensidad elevada; simplemente resisten. Representantes: Nantes, Union Berlin, Heidenheim, Levante, Udinese. Todos ellos equipos modestos de sus respectivas ligas, candidatos habituales a descenso o permanencia complicada.
+
+### Valor del análisis y limitaciones
+
+La distinción entre el cluster 1 (intensidad) y el cluster 4 (bloque bajo) es una de las conclusiones más valiososas del análisis y justifica haber optado por `k=4` frente a la partición más simple en dos grupos que sugería la silhouette. Además, la distinción entre cluster 2 (élite) y cluster 3 (posesión propositiva) separa el dominio consolidado del intento de dominio.
+
+No obstante, el análisis tiene limitaciones que conviene explicar:
+
+- Los indicadores de validación (silhouette $\approx 0.25$, gap statistic con máximo en k=1) confirman que no existen clusters naturales fuertemente separados en los datos: los estilos de juego se distribuyen en un continuo, y la partición en cuatro grupos impone fronteras sobre ese continuo. Los equipos situados cerca de las fronteras entre clusters deben interpretarse con cautela.
+
+- El acuerdo moderado (ARI = 0.44) entre k-means y clustering jerárquico refuerza lo anterior: los algoritmos coinciden en las zonas centrales de cada cluster pero discrepan en los casos cercanos a los límites.
+
+- Algunos de los scores miden en parte volumen de acciones más que calidad, lo que condiciona la interpretación: un score defensivo alto refleja que el equipo defiende mucho lo que no significa que defienda mejor.
+
+- La dimensión de fase táctica es la menos discriminante entre clusters y podría eliminarse en análisis futuros sin perder información importante.
+
+En conclusión, el objetivo 1 se alcanza satisfactoriamente: se obtiene una tipología de cuatro estilos de juego interpretable, coherente con el conocimiento del fútbol europeo y útil como base descriptiva para análisis posteriores.
+
+```{r}
+write_csv(
+  df_clustering_completo %>% select(Equipo, Liga, Temporada, cluster_km),
+  "C:/Users/raulc/OneDrive/Documentos/GitHub/PROYECTOII/bbdd_def/clusters_global.csv"
+)
+
+# Ver qué nombres usa estadisticas_top5_europa
+df_estilos_juego %>% 
+  select(Equipo, Liga, Temporada) %>% 
+  head(10)
+```
+
+
+
+
+
+
+
